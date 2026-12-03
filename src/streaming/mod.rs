@@ -451,6 +451,10 @@ impl Validator<'_> {
   }
 
   fn check_word(&self, t: &Token) -> Result<(), StreamError> {
+    let first_byte = self.src[t.start()];
+    if first_byte.is_ascii_alphanumeric() || matches!(first_byte, b'_' | b'$' | b'+' | b'-' | b'.') {
+      return Ok(());
+    }
     let first_char = std::str::from_utf8(&self.src[t.start()..t.end()])
       .ok()
       .and_then(|s| s.chars().next());

@@ -62,6 +62,10 @@ struct Flat<'b> {
   out: Option<&'b mut Vec<u8>>,
   width: usize,
   limit: usize,
+  /// Whether to stop at what puts the text on multiple lines no matter its width (ex. a line
+  /// comment), and whether that was found.
+  check_multi_line: bool,
+  multi_line: bool,
 }
 
 impl Flat<'_> {
@@ -84,8 +88,17 @@ impl Flat<'_> {
     }
   }
 
+  /// Appends text that's known to be ASCII, so it's as wide as it's long.
+  fn push_ascii(&mut self, bytes: &[u8]) {
+    debug_assert!(bytes.is_ascii());
+    self.width += bytes.len();
+    if let Some(out) = &mut self.out {
+      out.extend_from_slice(bytes);
+    }
+  }
+
   fn is_over(&self) -> bool {
-    self.width > self.limit
+    self.width > self.limit || self.multi_line
   }
 }
 
@@ -220,26 +233,27 @@ impl<'a> Printer<'a> {
     if close == i + 1 {
       // empty
       if is_array || !self.originally_multiline(i) {
-        self.emit(if is_array { b"[]" } else { b"{}" });
+        self.emit_ascii(if is_array { b"[]" } else { b"{}" });
       } else {
-        self.emit(b"{");
+        self.emit_ascii(b"{");
         self.nl();
         self.indent(level);
-        self.emit(b"}");
+        self.emit_ascii(b"}");
       }
       return close + 1;
     }
 
-    // what fits on the line goes on it, which is most things, so try that first
-    if !self.structurally_multiline(i)
-      && let Some(limit) = self.line_width.checked_sub(self.col + trailing)
-      && let Some(next) = self.emit_flat(i, limit)
+    // what fits on the line goes on it, which is most things, so try that first, which also
+    // finds what puts it on multiple lines without looking through it separately
+    if let Some(limit) = self.line_width.checked_sub(self.col + trailing)
+      && let Some(next) = self.emit_flat_if_single_line(i, limit)
     {
       return next;
     }
+    // it's known not to fit on the line by now
     let layout = if is_array {
-      self.array_layout(i, self.col, self.line_indent, trailing)
-    } else if self.object_is_flat(i, self.col, self.line_indent, trailing) {
+      self.array_layout(i, self.col, self.line_indent, trailing, Some(false))
+    } else if self.object_is_flat(i, self.col, self.line_indent, trailing, Some(false)) {
       Layout::Flat
     } else {
       Layout::MultiLine
@@ -266,7 +280,8 @@ impl<'a> Printer<'a> {
 
   /// Decides how to lay out the non-empty array at `open` when it starts at `col` on a line
   /// indented to `line_indent` and is followed by `trailing` columns of text on its last line.
-  fn array_layout(&self, open: usize, col: usize, line_indent: usize, trailing: usize) -> Layout {
+  /// `fits` is whether it fits on the line when that's already known.
+  fn array_layout(&self, open: usize, col: usize, line_indent: usize, trailing: usize, fits: Option<bool>) -> Layout {
     if self.has_forcing_comment(open) || self.keeps_multi_line(open) {
       return Layout::MultiLine;
     }
@@ -293,7 +308,7 @@ impl<'a> Printer<'a> {
       return Layout::Inline;
     }
 
-    if self.fits_flat(open, col, trailing) {
+    if fits.unwrap_or_else(|| self.fits_flat(open, col, trailing)) {
       return Layout::Flat;
     }
     // it's too wide, so it breaks up before an element, except a lone element has nowhere to go
@@ -307,7 +322,8 @@ impl<'a> Printer<'a> {
     }
     match self.toks[element].kind {
       Kind::ObjOpen => {
-        if self.toks[element].close() == element + 1 || self.object_is_flat(element, col + 1, line_indent, trailing + 1)
+        if self.toks[element].close() == element + 1
+          || self.object_is_flat(element, col + 1, line_indent, trailing + 1, None)
         {
           Layout::Flat
         } else {
@@ -316,7 +332,7 @@ impl<'a> Printer<'a> {
       }
       Kind::ArrOpen => {
         if self.toks[element].close() == element + 1
-          || self.array_layout(element, col + 1, line_indent, trailing + 1) == Layout::Flat
+          || self.array_layout(element, col + 1, line_indent, trailing + 1, None) == Layout::Flat
         {
           Layout::Flat
         } else {
@@ -327,12 +343,13 @@ impl<'a> Printer<'a> {
     }
   }
 
-  /// Whether the non-empty object at `open` goes on a single line when it starts at `col`.
-  fn object_is_flat(&self, open: usize, col: usize, line_indent: usize, trailing: usize) -> bool {
+  /// Whether the non-empty object at `open` goes on a single line when it starts at `col`. `fits`
+  /// is whether it fits on the line when that's already known.
+  fn object_is_flat(&self, open: usize, col: usize, line_indent: usize, trailing: usize, fits: Option<bool>) -> bool {
     if self.structurally_multiline(open) {
       return false;
     }
-    if self.fits_flat(open, col, trailing) {
+    if fits.unwrap_or_else(|| self.fits_flat(open, col, trailing)) {
       return true;
     }
     // it's too wide, so it breaks up after its open brace or between its properties, except when
@@ -348,7 +365,7 @@ impl<'a> Printer<'a> {
   fn print_array_inline(&mut self, open: usize, level: usize, trailing: usize) -> usize {
     let close = self.toks[open].close();
     let last_element = self.last_member(open);
-    self.emit(b"[");
+    self.emit_ascii(b"[");
     let mut idx = open + 1;
     let mut prev = Prev::Open;
     while idx < close {
@@ -356,7 +373,7 @@ impl<'a> Printer<'a> {
       if k == Kind::Comma {
         // drop a trailing comma (single-line mode never keeps one)
         if self.next_non_comment(idx + 1) != close {
-          self.emit(b",");
+          self.emit_ascii(b",");
           prev = Prev::Comma;
         }
         idx += 1;
@@ -375,14 +392,14 @@ impl<'a> Printer<'a> {
       match prev {
         Prev::Open => {}
         Prev::Comma | Prev::Comment => self.separate(),
-        Prev::Value => self.emit(b", "),
+        Prev::Value => self.emit_ascii(b", "),
       }
       // the last element's last line ends with the close bracket
       let element_trailing = if Some(idx) == last_element { trailing + 1 } else { 1 };
       idx = self.print_value(idx, level, element_trailing);
       prev = Prev::Value;
     }
-    self.emit(b"]");
+    self.emit_ascii(b"]");
     close + 1
   }
 
@@ -396,7 +413,7 @@ impl<'a> Printer<'a> {
     let close = self.toks[open].close();
     let is_array = self.toks[open].kind == Kind::ArrOpen;
     let last_member = self.last_member(open);
-    self.emit(if is_array { b"[" } else { b"{" });
+    self.emit_ascii(if is_array { b"[" } else { b"{" });
     let inner = level + 1;
     let mut idx = open + 1;
 
@@ -476,7 +493,7 @@ impl<'a> Printer<'a> {
 
     self.nl();
     self.indent(level);
-    self.emit(if is_array { b"]" } else { b"}" });
+    self.emit_ascii(if is_array { b"]" } else { b"}" });
     close + 1
   }
 
@@ -527,13 +544,13 @@ impl<'a> Printer<'a> {
 
     if !src_comma {
       if emit_comma {
-        self.emit(b",");
+        self.emit_ascii(b",");
       }
       return value_end;
     }
     if emit_comma && !has_own_line_comments {
       // the comma goes right after the value, and the comments before it go after it
-      self.emit(b",");
+      self.emit_ascii(b",");
       for g in value_end..comma_idx {
         self.separate();
         self.emit_comment(g);
@@ -553,14 +570,22 @@ impl<'a> Printer<'a> {
           self.nl();
           self.indent(level);
         }
-        self.emit(b",");
+        self.emit_ascii(b",");
       }
     }
     comma_idx + 1
   }
 
   fn emit_object_property(&mut self, key_idx: usize, value_idx: usize, level: usize, trailing: usize) {
-    self.emit_with(|p, out| p.render_key(&p.toks[key_idx], out));
+    let key = &self.toks[key_idx];
+    match (key.kind == Kind::String).then(|| self.plain_ascii_string(key)).flatten() {
+      Some(text) => {
+        self.emit_ascii(b"\"");
+        self.emit_ascii(text);
+        self.emit_ascii(b"\"");
+      }
+      None => self.emit_with(|p, out| p.render_key(&p.toks[key_idx], out)),
+    }
 
     // comments on the key's line stay before the colon and the rest move after it
     let colon_idx = self.colon_index(key_idx);
@@ -574,7 +599,7 @@ impl<'a> Printer<'a> {
       self.nl();
       self.indent(level);
     }
-    self.emit(b":");
+    self.emit_ascii(b":");
 
     let mut had_comments = false;
     let mut value_own_line = false;
@@ -615,6 +640,8 @@ impl<'a> Printer<'a> {
       out: None,
       width: 0,
       limit,
+      check_multi_line: false,
+      multi_line: false,
     };
     write(&mut flat);
     !flat.is_over()
@@ -627,20 +654,20 @@ impl<'a> Printer<'a> {
       return false;
     };
     self.measure(limit, |flat| {
-      flat.push(b"[");
+      flat.push_ascii(b"[");
       let mut prev = Prev::Open;
       let mut idx = open + 1;
       while idx < first_object && !flat.is_over() {
         let k = self.toks[idx].kind;
         if k == Kind::Comma {
-          flat.push(b",");
+          flat.push_ascii(b",");
           prev = Prev::Comma;
           idx += 1;
           continue;
         }
         if is_comment(k) {
           if prev != Prev::Open {
-            flat.push(b" ");
+            flat.push_ascii(b" ");
           }
           flat.write(
             || self.comment_width(&self.toks[idx]),
@@ -652,31 +679,39 @@ impl<'a> Printer<'a> {
         }
         match prev {
           Prev::Open => {}
-          Prev::Comma | Prev::Comment => flat.push(b" "),
-          Prev::Value => flat.push(b", "),
+          Prev::Comma | Prev::Comment => flat.push_ascii(b" "),
+          Prev::Value => flat.push_ascii(b", "),
         }
         idx = self.flat_value(idx, flat);
         prev = Prev::Value;
       }
       match prev {
         Prev::Open => {}
-        Prev::Comma | Prev::Comment => flat.push(b" "),
-        Prev::Value => flat.push(b", "),
+        Prev::Comma | Prev::Comment => flat.push_ascii(b" "),
+        Prev::Value => flat.push_ascii(b", "),
       }
-      flat.push(b"{");
+      flat.push_ascii(b"{");
     })
   }
 
   fn flat_value(&self, i: usize, flat: &mut Flat) -> usize {
     if self.is_ignored(i) {
       let end = self.skip_value_index(i);
-      flat.push(&self.src[self.toks[i].start()..self.toks[end - 1].end()]);
+      let raw = &self.src[self.toks[i].start()..self.toks[end - 1].end()];
+      flat.multi_line |= flat.check_multi_line && raw.contains(&b'\n');
+      flat.push(raw);
       return end;
     }
     match self.toks[i].kind {
       Kind::String => {
         let t = &self.toks[i];
-        flat.write(|| self.string_width(t), |out| self.render_string(t, out));
+        if let Some(text) = self.plain_ascii_string(t) {
+          flat.push_ascii(b"\"");
+          flat.push_ascii(text);
+          flat.push_ascii(b"\"");
+        } else {
+          flat.write(|| self.string_width(t), |out| self.render_string(t, out));
+        }
         i + 1
       }
       Kind::Word => {
@@ -696,10 +731,14 @@ impl<'a> Printer<'a> {
     // only when they hold a member and `spaceSurroundingProperties` is on;
     // comment-only objects render `{/*a*/}`.
     let close = self.toks[i].close();
-    flat.push(if is_array { b"[" } else { b"{" });
+    if flat.check_multi_line && self.keeps_multi_line_itself(i) {
+      flat.multi_line = true;
+      return close + 1;
+    }
+    flat.push_ascii(if is_array { b"[" } else { b"{" });
     let pad = !is_array && self.space_surrounding_properties && self.next_non_comment(i + 1) != close;
     if pad {
-      flat.push(b" ");
+      flat.push_ascii(b" ");
     }
     let mut idx = i + 1;
     let mut prev = Prev::Open;
@@ -711,15 +750,16 @@ impl<'a> Printer<'a> {
       if k == Kind::Comma {
         // drop a trailing comma (nothing but comments before the close)
         if self.next_non_comment(idx + 1) != close {
-          flat.push(b",");
+          flat.push_ascii(b",");
           prev = Prev::Comma;
         }
         idx += 1;
         continue;
       }
       if is_comment(k) {
+        flat.multi_line |= flat.check_multi_line && self.is_forcing_comment(idx);
         if prev != Prev::Open {
-          flat.push(b" ");
+          flat.push_ascii(b" ");
         }
         flat.write(
           || self.comment_width(&self.toks[idx]),
@@ -732,8 +772,8 @@ impl<'a> Printer<'a> {
       // member
       match prev {
         Prev::Open => {}
-        Prev::Comma | Prev::Comment => flat.push(b" "),
-        Prev::Value => flat.push(b", "), // consecutive values (no source comma)
+        Prev::Comma | Prev::Comment => flat.push_ascii(b" "),
+        Prev::Value => flat.push_ascii(b", "), // consecutive values (no source comma)
       }
       idx = if is_array {
         self.flat_value(idx, flat)
@@ -743,9 +783,9 @@ impl<'a> Printer<'a> {
       prev = Prev::Value;
     }
     if pad {
-      flat.push(b" ");
+      flat.push_ascii(b" ");
     }
-    flat.push(if is_array { b"]" } else { b"}" });
+    flat.push_ascii(if is_array { b"]" } else { b"}" });
     close + 1
   }
 
@@ -753,7 +793,9 @@ impl<'a> Printer<'a> {
     let value_idx = self.object_value_index(key_idx);
     if self.is_ignored(key_idx) {
       let end = self.skip_value_index(value_idx);
-      flat.push(&self.src[self.toks[key_idx].start()..self.toks[end - 1].end()]);
+      let raw = &self.src[self.toks[key_idx].start()..self.toks[end - 1].end()];
+      flat.multi_line |= flat.check_multi_line && raw.contains(&b'\n');
+      flat.push(raw);
       return end;
     }
     let key = &self.toks[key_idx];
@@ -761,22 +803,25 @@ impl<'a> Printer<'a> {
     // only block comments on the same line can be around the colon, since anything else breaks
     // the object up
     let colon_idx = self.colon_index(key_idx);
+    if flat.check_multi_line {
+      flat.multi_line |= (key_idx + 1..value_idx).any(|g| g != colon_idx && self.is_forcing_comment(g));
+    }
     for g in key_idx + 1..colon_idx {
-      flat.push(b" ");
+      flat.push_ascii(b" ");
       flat.write(
         || self.comment_width(&self.toks[g]),
         |out| self.render_comment(&self.toks[g], out),
       );
     }
-    flat.push(b":");
+    flat.push_ascii(b":");
     for g in colon_idx + 1..value_idx {
-      flat.push(b" ");
+      flat.push_ascii(b" ");
       flat.write(
         || self.comment_width(&self.toks[g]),
         |out| self.render_comment(&self.toks[g], out),
       );
     }
-    flat.push(b" ");
+    flat.push_ascii(b" ");
     self.flat_value(value_idx, flat)
   }
 
@@ -942,15 +987,36 @@ impl<'a> Printer<'a> {
           idx = self.toks[idx].close() + 1;
           continue;
         }
-        let spans_lines = t.kind == Kind::Block && self.src[t.start()..t.end()].contains(&b'\n');
-        if t.kind == Kind::Line || is_comment(t.kind) && (t.nl_before > 0 || spans_lines) {
+        if is_comment(t.kind) && self.is_forcing_comment(idx) {
           return true;
         }
         idx += 1;
       }
-      let first = &self.toks[open + 1];
-      first.kind == Kind::Block && first.nl_before == 0 && self.originally_multiline(open)
+      self.has_leading_block_comment_on_open_line(open)
     })
+  }
+
+  /// Whether the comment at `idx` within an object or array puts it on multiple lines: a line
+  /// comment, one on its own line or one that spans lines.
+  fn is_forcing_comment(&self, idx: usize) -> bool {
+    let t = &self.toks[idx];
+    t.kind == Kind::Line || t.nl_before > 0 || self.src[t.start()..t.end()].contains(&b'\n')
+  }
+
+  /// Whether the object or array at `open` is multi-line and has a block comment after its open
+  /// token on that line, which then leads its first member on its own line.
+  fn has_leading_block_comment_on_open_line(&self, open: usize) -> bool {
+    let first = &self.toks[open + 1];
+    first.kind == Kind::Block && first.nl_before == 0 && self.originally_multiline(open)
+  }
+
+  /// Whether the object or array at `open` goes on multiple lines because of itself rather than
+  /// what's in it, which `structurally_multiline` also checks.
+  fn keeps_multi_line_itself(&self, open: usize) -> bool {
+    if self.toks[open].close() == open + 1 {
+      return self.toks[open].kind == Kind::ObjOpen && self.originally_multiline(open);
+    }
+    self.keeps_multi_line(open) || self.any_comments && self.has_leading_block_comment_on_open_line(open)
   }
 
   /// Will the value at `i` render multi-line regardless of width? Mirrors
@@ -1079,6 +1145,23 @@ impl<'a> Printer<'a> {
       }
     }
     buf.push(b'"');
+  }
+
+  /// The text between the quotes of the string at `t` when it's ASCII and `render_string` writes
+  /// it as it is, which is most strings, so it's as wide as it's long.
+  fn plain_ascii_string(&self, t: &Token) -> Option<&'a [u8]> {
+    debug_assert_eq!(t.kind, Kind::String);
+    let raw = &self.src[t.start()..t.end()];
+    let is_single_quoted = u8::from(raw[0] == b'\'');
+    let text = &raw[1..raw.len() - 1];
+    // without branches, which looks at many bytes at a time
+    let changes = text.iter().fold(0u8, |changes, &b| {
+      changes
+        | u8::from(b < 0x20)
+        | u8::from(b >= 0x80)
+        | is_single_quoted & (u8::from(b == b'"') | u8::from(b == b'\''))
+    });
+    (changes == 0).then_some(text)
   }
 
   /// The width of the string at `t` once it's rendered by `render_string`.
@@ -1210,11 +1293,7 @@ impl<'a> Printer<'a> {
 
   // ---- low-level emit (tracks column) ----
   fn emit(&mut self, b: &[u8]) {
-    if self.line_comment_open {
-      // nothing can follow a line comment on its line
-      self.nl();
-      self.indent(self.level);
-    }
+    self.end_line_comment();
     if let Some(pos) = b.iter().rposition(|&c| c == b'\n') {
       self.col = char_width(&b[pos + 1..]);
       self.line_indent = 0;
@@ -1224,10 +1303,36 @@ impl<'a> Printer<'a> {
     self.out.extend_from_slice(b);
   }
 
+  /// Emits text that's known to be ASCII without a newline, so it's as wide as it's long.
+  fn emit_ascii(&mut self, b: &[u8]) {
+    debug_assert!(b.is_ascii() && !b.contains(&b'\n'));
+    self.end_line_comment();
+    self.col += b.len();
+    self.out.extend_from_slice(b);
+  }
+
+  /// Starts a new line when a line comment ends the current one, since nothing can follow it.
+  fn end_line_comment(&mut self) {
+    if self.line_comment_open {
+      self.nl();
+      self.indent(self.level);
+    }
+  }
+
   /// Emits the value at `i` on the current line when it's no wider than `limit`, returning the
   /// index after it.
   fn emit_flat(&mut self, i: usize, limit: usize) -> Option<usize> {
-    self.emit(b""); // starts a new line after a line comment
+    self.emit_flat_inner(i, limit, false)
+  }
+
+  /// Emits the value at `i` on the current line when it's no wider than `limit` and nothing in it
+  /// puts it on multiple lines (see `structurally_multiline`), returning the index after it.
+  fn emit_flat_if_single_line(&mut self, i: usize, limit: usize) -> Option<usize> {
+    self.emit_flat_inner(i, limit, true)
+  }
+
+  fn emit_flat_inner(&mut self, i: usize, limit: usize, check_multi_line: bool) -> Option<usize> {
+    self.end_line_comment();
     // render straight into the output, which is put back as it was when it doesn't fit
     let mut out = std::mem::take(&mut self.out);
     let start = out.len();
@@ -1235,6 +1340,8 @@ impl<'a> Printer<'a> {
       out: Some(&mut out),
       width: 0,
       limit,
+      check_multi_line,
+      multi_line: false,
     };
     let next = self.flat_value(i, &mut flat);
     let (fits, width) = (!flat.is_over(), flat.width);
@@ -1250,7 +1357,7 @@ impl<'a> Printer<'a> {
 
   /// Emits what `write` writes to the output.
   fn emit_with(&mut self, write: impl FnOnce(&Self, &mut Vec<u8>)) {
-    self.emit(b""); // starts a new line after a line comment
+    self.end_line_comment();
     let mut out = std::mem::take(&mut self.out);
     let start = out.len();
     write(self, &mut out);
@@ -1287,7 +1394,7 @@ impl<'a> Printer<'a> {
   }
 
   fn space(&mut self) {
-    self.emit(b" ");
+    self.emit_ascii(b" ");
   }
 
   /// Separates what's next from what's before it on the line, which a newline does when a line
