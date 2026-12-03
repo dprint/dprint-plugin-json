@@ -66,15 +66,15 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
     request: SyncFormatRequest<Configuration>,
     _format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
   ) -> FormatResult {
-    // range formatting finds the members to replace with a parser that needs text, so only check
-    // the bytes are text then
-    let range_and_text = request
-      .range
-      .and_then(|range| Some((range, std::str::from_utf8(&request.file_bytes).ok()?)));
-    let result = match range_and_text {
-      Some((range, file_text)) => format_text_range(request.file_path, file_text, range, request.config)
-        .map(|maybe_text| maybe_text.map(|text| text.into_bytes())),
-      // everything else formats the bytes directly, so a file that isn't valid UTF-8 can be formatted
+    let result = match request.range {
+      // range formatting finds the members to replace with a parser that needs text, so a file
+      // that isn't valid UTF-8 is left as it is rather than formatting more than the range
+      Some(range) => match std::str::from_utf8(&request.file_bytes) {
+        Ok(file_text) => format_text_range(request.file_path, file_text, range, request.config)
+          .map(|maybe_text| maybe_text.map(|text| text.into_bytes())),
+        Err(_) => Ok(None),
+      },
+      // the bytes are formatted directly, so a file that isn't valid UTF-8 can be formatted
       None => format_bytes(request.file_path, &request.file_bytes, request.config),
     };
     result.map_err(FormatError::new)
