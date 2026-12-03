@@ -28,14 +28,15 @@ fn test_specs() {
     },
     {
       let global_config = global_config.clone();
+      let memory = FormatMemory::new();
       Arc::new(move |path, file_text, range, spec_config| {
         let spec_config: ConfigKeyMap = serde_json::from_value(spec_config.clone().into()).unwrap();
         let config_result = resolve_config(spec_config, &global_config);
         ensure_no_diagnostics(&config_result.diagnostics);
 
         let result = match range {
-          Some(range) => format_text_range(path, file_text, range, &config_result.config),
-          None => format_text(path, file_text, &config_result.config),
+          Some(range) => format_text_range(path, file_text, range, &config_result.config, &memory),
+          None => format_text(path, file_text, &config_result.config, &memory),
         };
         result.map_err(|err| err.into())
       })

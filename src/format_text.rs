@@ -3,6 +3,7 @@ use std::path::Path;
 
 use super::configuration::Configuration;
 use super::configuration::TrailingCommaKind;
+use super::format_memory::FormatMemory;
 use super::glob;
 use super::package_json;
 use crate::streaming::StreamError;
@@ -47,8 +48,17 @@ impl FormatError {
   }
 }
 
-pub fn format_text(path: &Path, text: &str, config: &Configuration) -> Result<Option<String>, FormatError> {
-  let result = format_text_inner(path, text, config, None)?;
+/// Formats a file, returning `None` when it's already formatted.
+///
+/// The memory is what formatting works in, which is reused between files, so keep one around
+/// for all of them (ex. `FormatMemory::new()`).
+pub fn format_text(
+  path: &Path,
+  text: &str,
+  config: &Configuration,
+  memory: &FormatMemory,
+) -> Result<Option<String>, FormatError> {
+  let result = format_text_inner(path, text, config, None, memory)?;
   if result == text { Ok(None) } else { Ok(Some(result)) }
 }
 
@@ -57,8 +67,13 @@ pub fn format_text(path: &Path, text: &str, config: &Configuration) -> Result<Op
 ///
 /// Bytes that aren't valid UTF-8 (ex. within a string) are kept as they are. The `package.json`
 /// conventions are only applied to text that's valid UTF-8.
-pub fn format_bytes(path: &Path, bytes: &[u8], config: &Configuration) -> Result<Option<Vec<u8>>, FormatError> {
-  let result = format_bytes_inner(path, bytes, config, None)?;
+pub fn format_bytes(
+  path: &Path,
+  bytes: &[u8],
+  config: &Configuration,
+  memory: &FormatMemory,
+) -> Result<Option<Vec<u8>>, FormatError> {
+  let result = format_bytes_inner(path, bytes, config, None, memory)?;
   if result == bytes { Ok(None) } else { Ok(Some(result)) }
 }
 
@@ -69,8 +84,9 @@ pub(crate) fn format_text_inner(
   text: &str,
   config: &Configuration,
   package_json_sections: Option<&[usize]>,
+  memory: &FormatMemory,
 ) -> Result<String, FormatError> {
-  let bytes = format_bytes_inner(path, text.as_bytes(), config, package_json_sections)?;
+  let bytes = format_bytes_inner(path, text.as_bytes(), config, package_json_sections, memory)?;
   // the formatter only moves the input's bytes around and adds ASCII, so valid UTF-8 stays valid
   Ok(String::from_utf8(bytes).expect("formatted output is valid UTF-8"))
 }
@@ -80,6 +96,7 @@ fn format_bytes_inner(
   bytes: &[u8],
   config: &Configuration,
   package_json_sections: Option<&[usize]>,
+  memory: &FormatMemory,
 ) -> Result<Vec<u8>, FormatError> {
   let bytes = bytes.strip_prefix(BOM.as_bytes()).unwrap_or(bytes);
   let bytes = if config.package_json_apply_conventions && package_json::is_package_json_file(path) {
@@ -102,7 +119,7 @@ fn format_bytes_inner(
   };
   // only used for jsonc trailing commas, so avoid matching the path otherwise
   let is_jsonc = config.trailing_commas == TrailingCommaKind::Jsonc && is_jsonc_file(path, config);
-  format_streaming(&bytes, config, is_jsonc).map_err(|err| FormatError::new(err, &bytes))
+  format_streaming(&bytes, config, is_jsonc, memory).map_err(|err| FormatError::new(err, &bytes))
 }
 
 const BOM: &str = "\u{FEFF}";
@@ -133,6 +150,7 @@ fn is_jsonc_file(path: &Path, config: &Configuration) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use crate::FormatMemory;
   use std::path::PathBuf;
 
   use crate::configuration::ConfigurationBuilder;
@@ -147,7 +165,7 @@ mod tests {
   fn should_error_on_syntax_diagnostic() {
     let global_config = GlobalConfiguration::default();
     let config = resolve_config(ConfigKeyMap::new(), &global_config).config;
-    let message = format_text(Path::new("."), "{ &*&* }", &config)
+    let message = format_text(Path::new("."), "{ &*&* }", &config, &FormatMemory::new())
       .err()
       .unwrap()
       .to_string();
@@ -161,7 +179,7 @@ mod tests {
   fn no_panic_diagnostic_at_multibyte_char() {
     let global_config = GlobalConfiguration::default();
     let config = resolve_config(ConfigKeyMap::new(), &global_config).config;
-    let message = format_text(Path::new("."), "{ \"a\":\u{200b}5 }", &config)
+    let message = format_text(Path::new("."), "{ \"a\":\u{200b}5 }", &config, &FormatMemory::new())
       .err()
       .unwrap()
       .to_string();
@@ -175,7 +193,10 @@ mod tests {
   fn no_panic_diagnostic_multiple_values() {
     let global_config = GlobalConfiguration::default();
     let config = resolve_config(ConfigKeyMap::new(), &global_config).config;
-    let message = format_text(Path::new("."), "{},\n", &config).err().unwrap().to_string();
+    let message = format_text(Path::new("."), "{},\n", &config, &FormatMemory::new())
+      .err()
+      .unwrap()
+      .to_string();
     assert_eq!(
       message,
       "Line 1, column 3: Text cannot contain more than one JSON value\n\n  {},\n    ~"
@@ -222,7 +243,9 @@ mod tests {
       .trailing_commas(TrailingCommaKind::Jsonc)
       .build();
     let text = "{\n  \"version\": \"1.0.0\",\n  \"name\": \"a\"\n}\n";
-    let output = format_text(Path::new("/package.json"), text, &config).unwrap().unwrap();
+    let output = format_text(Path::new("/package.json"), text, &config, &FormatMemory::new())
+      .unwrap()
+      .unwrap();
     assert_eq!(output, "{\n  \"name\": \"a\",\n  \"version\": \"1.0.0\",\n}\n");
   }
 
@@ -232,7 +255,7 @@ mod tests {
     // message are the ones the author wrote
     let global_config = GlobalConfiguration::default();
     let config = resolve_config(ConfigKeyMap::new(), &global_config).config;
-    let message = format_text(Path::new("/package.json"), "{ &*&* }", &config)
+    let message = format_text(Path::new("/package.json"), "{ &*&* }", &config, &FormatMemory::new())
       .err()
       .unwrap()
       .to_string();
@@ -275,7 +298,9 @@ mod tests {
     for input_text in ["\u{FEFF}{}", "\u{FEFF}{ }"] {
       let global_config = GlobalConfiguration::default();
       let config = resolve_config(ConfigKeyMap::new(), &global_config).config;
-      let output_text = format_text(Path::new("."), input_text, &config).unwrap().unwrap();
+      let output_text = format_text(Path::new("."), input_text, &config, &FormatMemory::new())
+        .unwrap()
+        .unwrap();
       assert_eq!(output_text, "{}\n");
     }
   }
@@ -334,9 +359,11 @@ mod tests {
   fn errors_on_too_deep_nesting() {
     let config = ConfigurationBuilder::new().build();
     let text = format!("{}{}", "[".repeat(512), "]".repeat(512));
-    assert!(format_text(Path::new("/file.json"), &text, &config).is_ok());
+    assert!(format_text(Path::new("/file.json"), &text, &config, &FormatMemory::new()).is_ok());
     let text = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
-    let err = format_text(Path::new("/file.json"), &text, &config).err().unwrap();
+    let err = format_text(Path::new("/file.json"), &text, &config, &FormatMemory::new())
+      .err()
+      .unwrap();
     assert_eq!(err.message(), "Maximum nesting depth exceeded");
     assert_eq!((err.stream_error().start, err.stream_error().end), (512, 513));
   }
@@ -345,7 +372,7 @@ mod tests {
   fn error_messages() {
     let config = ConfigurationBuilder::new().build();
     let message = |text: &str| {
-      format_text(Path::new("/file.json"), text, &config)
+      format_text(Path::new("/file.json"), text, &config, &FormatMemory::new())
         .err()
         .unwrap()
         .message()
@@ -369,7 +396,7 @@ mod tests {
     let mut input = b"{\"a\":\"".to_vec();
     input.extend_from_slice(&[0xed, 0xa0, 0xb4]); // a lone surrogate, which isn't valid UTF-8
     input.extend_from_slice(b"\" /* \xff */}");
-    let output = format_bytes(Path::new("/package.json"), &input, &config)
+    let output = format_bytes(Path::new("/package.json"), &input, &config, &FormatMemory::new())
       .unwrap()
       .unwrap();
     let mut expected = b"{ \"a\": \"".to_vec();
@@ -377,12 +404,12 @@ mod tests {
     expected.extend_from_slice(b"\" /* \xff */ }\n");
     assert_eq!(output, expected);
     assert_eq!(
-      format_bytes(Path::new("/package.json"), &output, &config).unwrap(),
+      format_bytes(Path::new("/package.json"), &output, &config, &FormatMemory::new()).unwrap(),
       None
     );
 
     // the diagnostic points at the error in the text with the invalid bytes replaced
-    let err = format_bytes(Path::new("/file.json"), b"[\"\xff\", &]", &config)
+    let err = format_bytes(Path::new("/file.json"), b"[\"\xff\", &]", &config, &FormatMemory::new())
       .err()
       .unwrap();
     assert_eq!(
@@ -396,18 +423,21 @@ mod tests {
     let config = ConfigurationBuilder::new().build();
     let text = "{\n  \"a\" // c\n  : /* b */ 1,\n  \"b\":   2\n}\n";
     let range = text.find("\"b\"").unwrap()..text.len() - 2;
-    let output = crate::format_text_range(Path::new("/file.json"), text, range, &config)
+    let output = crate::format_text_range(Path::new("/file.json"), text, range, &config, &FormatMemory::new())
       .unwrap()
       .unwrap();
     assert_eq!(output, "{\n  \"a\" // c\n  : /* b */ 1,\n  \"b\": 2\n}\n");
   }
 
   fn format(config: &Configuration, text: &str) -> String {
-    let output = format_text(Path::new("/file.json"), text, config)
+    let output = format_text(Path::new("/file.json"), text, config, &FormatMemory::new())
       .unwrap()
       .unwrap_or_else(|| text.to_string());
     // ensure formatting is stable
-    assert_eq!(format_text(Path::new("/file.json"), &output, config).unwrap(), None);
+    assert_eq!(
+      format_text(Path::new("/file.json"), &output, config, &FormatMemory::new()).unwrap(),
+      None
+    );
     output
   }
 }

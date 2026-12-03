@@ -14,10 +14,15 @@ use dprint_core::plugins::SyncPluginHandler;
 
 use super::configuration::Configuration;
 use super::configuration::resolve_config;
+use super::format_memory::FormatMemory;
 use super::format_range::format_text_range;
 use super::format_text::format_bytes;
 
-struct JsonPluginHandler;
+#[derive(Default)]
+struct JsonPluginHandler {
+  /// The memory to format the files with, which is reused between formats.
+  memory: FormatMemory,
+}
 
 impl SyncPluginHandler<Configuration> for JsonPluginHandler {
   fn resolve_config(
@@ -72,15 +77,15 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
       // range formatting finds the members to replace with a parser that needs text, so a file
       // that isn't valid UTF-8 is left as it is rather than formatting more than the range
       Some(range) => match std::str::from_utf8(&request.file_bytes) {
-        Ok(file_text) => format_text_range(request.file_path, file_text, range, request.config)
+        Ok(file_text) => format_text_range(request.file_path, file_text, range, request.config, &self.memory)
           .map(|maybe_text| maybe_text.map(|text| text.into_bytes())),
         Err(_) => Ok(None),
       },
       // the bytes are formatted directly, so a file that isn't valid UTF-8 can be formatted
-      None => format_bytes(request.file_path, &request.file_bytes, request.config),
+      None => format_bytes(request.file_path, &request.file_bytes, request.config, &self.memory),
     };
     result.map_err(FormatError::new)
   }
 }
 
-generate_plugin_code!(JsonPluginHandler, JsonPluginHandler);
+generate_plugin_code!(JsonPluginHandler, JsonPluginHandler::default());

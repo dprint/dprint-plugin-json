@@ -7,7 +7,6 @@
 //! last place it could on that line, preferring the outermost object or array.
 
 use std::cell::Cell;
-use std::cell::OnceCell;
 
 use dprint_core::configuration::NewLineKind;
 
@@ -20,34 +19,9 @@ use crate::configuration::Configuration;
 use crate::configuration::EofNewLineKind;
 use crate::configuration::TrailingCommaKind;
 
-/// Builds a printer and formats the (already validated) token stream.
-pub(super) fn format(src: &[u8], toks: &[Token], closes: &[usize], config: &Configuration, is_jsonc: bool) -> Vec<u8> {
-  let mut p = Printer {
-    src,
-    toks,
-    closes,
-    out: Vec::with_capacity(src.len()),
-    col: 0,
-    level: 0,
-    line_indent: 0,
-    line_comment_open: false,
-    line_width: config.line_width as usize,
-    indent_width: config.indent_width as usize,
-    use_tabs: config.use_tabs,
-    is_jsonc,
-    any_comments: toks.iter().any(|t| is_comment(t.kind)),
-    force_space_after_slashes: config.comment_line_force_space_after_slashes,
-    ignore_text: &config.ignore_node_comment_text,
-    trailing_commas: config.trailing_commas,
-    array_prefer_single_line: config.array_prefer_single_line,
-    object_prefer_single_line: config.object_prefer_single_line,
-    space_surrounding_properties: config.space_surrounding_properties,
-    newline: resolve_newline(src, config.new_line_kind),
-    eof_new_line: should_end_with_new_line(src, config.eof_new_line),
-    lines: OnceCell::new(),
-    multi_line_memo: vec![Cell::new(Memo::Unknown); toks.len()],
-    forcing_comment_memo: vec![Cell::new(Memo::Unknown); toks.len()],
-  };
+/// Formats the (already validated) token stream.
+pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, is_jsonc: bool) -> Vec<u8> {
+  let mut p = Printer::new(src, toks, config, is_jsonc);
   p.emit_root();
   p.out
 }
@@ -73,40 +47,41 @@ enum Layout {
   MultiLine,
 }
 
-/// A cached answer to a question about an object or array.
-#[derive(Clone, Copy, PartialEq)]
-enum Memo {
-  Unknown,
-  No,
-  Yes,
+/// A question about an object or array whose answer is cached in the bits of its open token's
+/// memo, two bits per question (whether it's known, then the answer).
+#[derive(Clone, Copy)]
+enum Question {
+  StructurallyMultiLine = 0,
+  HasForcingComment = 2,
+  KeepsMultiLine = 4,
 }
 
-/// Text rendered on a single line, which stops being rendered once it's wider than the limit.
-struct Flat {
-  buf: Vec<u8>,
+/// Text rendered on a single line, or only measured when there's nowhere to write it, which
+/// stops once it's wider than the limit.
+struct Flat<'b> {
+  out: Option<&'b mut Vec<u8>>,
   width: usize,
   limit: usize,
 }
 
-impl Flat {
-  fn new(limit: usize) -> Self {
-    Flat {
-      buf: Vec::new(),
-      width: 0,
-      limit,
+impl Flat<'_> {
+  fn push(&mut self, bytes: &[u8]) {
+    self.width += char_width(bytes);
+    if let Some(out) = &mut self.out {
+      out.extend_from_slice(bytes);
     }
   }
 
-  fn push(&mut self, bytes: &[u8]) {
-    self.width += char_width(bytes);
-    self.buf.extend_from_slice(bytes);
-  }
-
-  /// Appends what `write` writes to the buffer.
-  fn write(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
-    let start = self.buf.len();
-    write(&mut self.buf);
-    self.width += char_width(&self.buf[start..]);
+  /// Appends what `write` writes, or adds `width` when only measuring.
+  fn write(&mut self, width: impl FnOnce() -> usize, write: impl FnOnce(&mut Vec<u8>)) {
+    match &mut self.out {
+      Some(out) => {
+        let start = out.len();
+        write(out);
+        self.width += char_width(&out[start..]);
+      }
+      None => self.width += width(),
+    }
   }
 
   fn is_over(&self) -> bool {
@@ -117,9 +92,9 @@ impl Flat {
 struct Printer<'a> {
   src: &'a [u8],
   toks: &'a [Token],
-  /// The index of the token that closes each object or array, by the index of its open token.
-  closes: &'a [usize],
   out: Vec<u8>,
+  /// The byte range of the last text found to be on a single line.
+  single_line_text: Cell<(usize, usize)>,
   col: usize,
   /// The indent level most recently written.
   level: usize,
@@ -140,13 +115,36 @@ struct Printer<'a> {
   space_surrounding_properties: bool,
   newline: &'static [u8],
   eof_new_line: bool,
-  /// The line each token starts on in the source, which is only found when needed.
-  lines: OnceCell<Vec<usize>>,
-  multi_line_memo: Vec<Cell<Memo>>,
-  forcing_comment_memo: Vec<Cell<Memo>>,
 }
 
-impl Printer<'_> {
+impl<'a> Printer<'a> {
+  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, is_jsonc: bool) -> Self {
+    Printer {
+      src,
+      toks,
+      // the formatted text is usually about as long as the text
+      out: Vec::with_capacity(src.len() + src.len() / 8),
+      single_line_text: Cell::new((0, 0)),
+      col: 0,
+      level: 0,
+      line_indent: 0,
+      line_comment_open: false,
+      line_width: config.line_width as usize,
+      indent_width: config.indent_width as usize,
+      use_tabs: config.use_tabs,
+      is_jsonc,
+      any_comments: toks.iter().any(|t| is_comment(t.kind)),
+      force_space_after_slashes: config.comment_line_force_space_after_slashes,
+      ignore_text: &config.ignore_node_comment_text,
+      trailing_commas: config.trailing_commas,
+      array_prefer_single_line: config.array_prefer_single_line,
+      object_prefer_single_line: config.object_prefer_single_line,
+      space_surrounding_properties: config.space_surrounding_properties,
+      newline: resolve_newline(src, config.new_line_kind),
+      eof_new_line: should_end_with_new_line(src, config.eof_new_line),
+    }
+  }
+
   // ---- root ----
   fn emit_root(&mut self) {
     let len = self.toks.len();
@@ -218,7 +216,7 @@ impl Printer<'_> {
     }
 
     let is_array = kind == Kind::ArrOpen;
-    let close = self.closes[i];
+    let close = self.toks[i].close();
     if close == i + 1 {
       // empty
       if is_array || !self.originally_multiline(i) {
@@ -272,22 +270,24 @@ impl Printer<'_> {
     if self.has_forcing_comment(open) || self.keeps_multi_line(open) {
       return Layout::MultiLine;
     }
-    let elements = self.member_indexes(open);
+    let first_element = self.members(open).next().unwrap();
+    let has_one_element = self.members(open).nth(1).is_none();
     // dprint-core can break the line before the first element when there's more than one or the
     // array doesn't start within the line's indentation
-    let can_break_before_first = elements.len() > 1 || col + 1 > line_indent + self.indent_width;
+    let can_break_before_first = !has_one_element || col + 1 > line_indent + self.indent_width;
 
     // a multi-line element can only stay on the array's lines when it's an object, and then only
     // when every element after it is a multi-line object too
-    if let Some(first) = elements.iter().position(|&e| self.structurally_multiline(e)) {
-      let all_objects = elements[first..]
-        .iter()
-        .all(|&e| self.toks[e].kind == Kind::ObjOpen && !self.is_ignored(e) && self.structurally_multiline(e));
+    if let Some(first) = self.members(open).find(|&e| self.structurally_multiline(e)) {
+      let all_objects = self
+        .members(open)
+        .skip_while(|&e| e != first)
+        .all(|e| self.toks[e].kind == Kind::ObjOpen && !self.is_ignored(e) && self.structurally_multiline(e));
       if !all_objects {
         return Layout::MultiLine;
       }
       // the line up to the first object's open brace needs to fit, or it breaks before an element
-      if can_break_before_first && !self.inline_first_line_fits(open, elements[first], col) {
+      if can_break_before_first && !self.inline_first_line_fits(open, first, col) {
         return Layout::MultiLine;
       }
       return Layout::Inline;
@@ -301,20 +301,21 @@ impl Printer<'_> {
     if can_break_before_first {
       return Layout::MultiLine;
     }
-    let element = elements[0];
+    let element = first_element;
     if self.is_ignored(element) {
       return Layout::Flat;
     }
     match self.toks[element].kind {
       Kind::ObjOpen => {
-        if self.closes[element] == element + 1 || self.object_is_flat(element, col + 1, line_indent, trailing + 1) {
+        if self.toks[element].close() == element + 1 || self.object_is_flat(element, col + 1, line_indent, trailing + 1)
+        {
           Layout::Flat
         } else {
           Layout::Inline
         }
       }
       Kind::ArrOpen => {
-        if self.closes[element] == element + 1
+        if self.toks[element].close() == element + 1
           || self.array_layout(element, col + 1, line_indent, trailing + 1) == Layout::Flat
         {
           Layout::Flat
@@ -339,12 +340,13 @@ impl Printer<'_> {
     if self.space_surrounding_properties || col + 1 > line_indent + self.indent_width {
       return false;
     }
-    let properties = self.member_indexes(open);
-    properties.len() == 1 && !is_open(self.toks[self.object_value_index(properties[0])].kind)
+    let mut properties = self.members(open);
+    let first = properties.next().unwrap();
+    properties.next().is_none() && !is_open(self.toks[self.object_value_index(first)].kind)
   }
 
   fn print_array_inline(&mut self, open: usize, level: usize, trailing: usize) -> usize {
-    let close = self.closes[open];
+    let close = self.toks[open].close();
     let last_element = self.last_member(open);
     self.emit(b"[");
     let mut idx = open + 1;
@@ -391,7 +393,7 @@ impl Printer<'_> {
     preserve_blanks: bool,
     last_member_trailing: usize,
   ) -> usize {
-    let close = self.closes[open];
+    let close = self.toks[open].close();
     let is_array = self.toks[open].kind == Kind::ArrOpen;
     let last_member = self.last_member(open);
     self.emit(if is_array { b"[" } else { b"{" });
@@ -421,7 +423,7 @@ impl Printer<'_> {
     let mut member_on_comment_line = false;
     let mut members_before = 0;
     while idx < close {
-      let t = self.toks[idx];
+      let t = self.toks[idx].clone();
       if t.kind == Kind::Comma {
         idx += 1; // stray separator (members consume their own comma)
         continue;
@@ -558,9 +560,7 @@ impl Printer<'_> {
   }
 
   fn emit_object_property(&mut self, key_idx: usize, value_idx: usize, level: usize, trailing: usize) {
-    let mut key = Vec::new();
-    self.render_key(&self.toks[key_idx], &mut key);
-    self.emit(&key);
+    self.emit_with(|p, out| p.render_key(&p.toks[key_idx], out));
 
     // comments on the key's line stay before the colon and the rest move after it
     let colon_idx = self.colon_index(key_idx);
@@ -604,8 +604,19 @@ impl Printer<'_> {
     let Some(limit) = self.line_width.checked_sub(col + trailing) else {
       return false;
     };
-    let mut flat = Flat::new(limit);
-    self.flat_value(i, &mut flat);
+    self.measure(limit, |flat| {
+      self.flat_value(i, flat);
+    })
+  }
+
+  /// Whether what `write` writes is no wider than `limit`, only measuring it.
+  fn measure(&self, limit: usize, write: impl FnOnce(&mut Flat)) -> bool {
+    let mut flat = Flat {
+      out: None,
+      width: 0,
+      limit,
+    };
+    write(&mut flat);
     !flat.is_over()
   }
 
@@ -615,57 +626,61 @@ impl Printer<'_> {
     let Some(limit) = self.line_width.checked_sub(col) else {
       return false;
     };
-    let mut flat = Flat::new(limit);
-    flat.push(b"[");
-    let mut prev = Prev::Open;
-    let mut idx = open + 1;
-    while idx < first_object && !flat.is_over() {
-      let k = self.toks[idx].kind;
-      if k == Kind::Comma {
-        flat.push(b",");
-        prev = Prev::Comma;
-        idx += 1;
-        continue;
-      }
-      if is_comment(k) {
-        if prev != Prev::Open {
-          flat.push(b" ");
+    self.measure(limit, |flat| {
+      flat.push(b"[");
+      let mut prev = Prev::Open;
+      let mut idx = open + 1;
+      while idx < first_object && !flat.is_over() {
+        let k = self.toks[idx].kind;
+        if k == Kind::Comma {
+          flat.push(b",");
+          prev = Prev::Comma;
+          idx += 1;
+          continue;
         }
-        flat.write(|buf| self.render_comment(&self.toks[idx], buf));
-        prev = Prev::Comment;
-        idx += 1;
-        continue;
+        if is_comment(k) {
+          if prev != Prev::Open {
+            flat.push(b" ");
+          }
+          flat.write(
+            || self.comment_width(&self.toks[idx]),
+            |out| self.render_comment(&self.toks[idx], out),
+          );
+          prev = Prev::Comment;
+          idx += 1;
+          continue;
+        }
+        match prev {
+          Prev::Open => {}
+          Prev::Comma | Prev::Comment => flat.push(b" "),
+          Prev::Value => flat.push(b", "),
+        }
+        idx = self.flat_value(idx, flat);
+        prev = Prev::Value;
       }
       match prev {
         Prev::Open => {}
         Prev::Comma | Prev::Comment => flat.push(b" "),
         Prev::Value => flat.push(b", "),
       }
-      idx = self.flat_value(idx, &mut flat);
-      prev = Prev::Value;
-    }
-    match prev {
-      Prev::Open => {}
-      Prev::Comma | Prev::Comment => flat.push(b" "),
-      Prev::Value => flat.push(b", "),
-    }
-    flat.push(b"{");
-    !flat.is_over()
+      flat.push(b"{");
+    })
   }
 
   fn flat_value(&self, i: usize, flat: &mut Flat) -> usize {
     if self.is_ignored(i) {
       let end = self.skip_value_index(i);
-      flat.push(&self.src[self.toks[i].start..self.toks[end - 1].end]);
+      flat.push(&self.src[self.toks[i].start()..self.toks[end - 1].end()]);
       return end;
     }
     match self.toks[i].kind {
       Kind::String => {
-        flat.write(|buf| self.render_string(&self.toks[i], buf));
+        let t = &self.toks[i];
+        flat.write(|| self.string_width(t), |out| self.render_string(t, out));
         i + 1
       }
       Kind::Word => {
-        flat.push(&self.src[self.toks[i].start..self.toks[i].end]);
+        flat.push(&self.src[self.toks[i].start()..self.toks[i].end()]);
         i + 1
       }
       Kind::ObjOpen => self.flat_container(i, flat, false),
@@ -680,7 +695,7 @@ impl Printer<'_> {
     // emitted token kind to pick the separator. Objects pad with `{ ` / ` }`
     // only when they hold a member and `spaceSurroundingProperties` is on;
     // comment-only objects render `{/*a*/}`.
-    let close = self.closes[i];
+    let close = self.toks[i].close();
     flat.push(if is_array { b"[" } else { b"{" });
     let pad = !is_array && self.space_surrounding_properties && self.next_non_comment(i + 1) != close;
     if pad {
@@ -706,7 +721,10 @@ impl Printer<'_> {
         if prev != Prev::Open {
           flat.push(b" ");
         }
-        flat.write(|buf| self.render_comment(&self.toks[idx], buf));
+        flat.write(
+          || self.comment_width(&self.toks[idx]),
+          |out| self.render_comment(&self.toks[idx], out),
+        );
         prev = Prev::Comment;
         idx += 1;
         continue;
@@ -735,35 +753,37 @@ impl Printer<'_> {
     let value_idx = self.object_value_index(key_idx);
     if self.is_ignored(key_idx) {
       let end = self.skip_value_index(value_idx);
-      flat.push(&self.src[self.toks[key_idx].start..self.toks[end - 1].end]);
+      flat.push(&self.src[self.toks[key_idx].start()..self.toks[end - 1].end()]);
       return end;
     }
-    flat.write(|buf| self.render_key(&self.toks[key_idx], buf));
+    let key = &self.toks[key_idx];
+    flat.write(|| self.key_width(key), |out| self.render_key(key, out));
     // only block comments on the same line can be around the colon, since anything else breaks
     // the object up
     let colon_idx = self.colon_index(key_idx);
     for g in key_idx + 1..colon_idx {
       flat.push(b" ");
-      flat.write(|buf| self.render_comment(&self.toks[g], buf));
+      flat.write(
+        || self.comment_width(&self.toks[g]),
+        |out| self.render_comment(&self.toks[g], out),
+      );
     }
     flat.push(b":");
     for g in colon_idx + 1..value_idx {
       flat.push(b" ");
-      flat.write(|buf| self.render_comment(&self.toks[g], buf));
+      flat.write(
+        || self.comment_width(&self.toks[g]),
+        |out| self.render_comment(&self.toks[g], out),
+      );
     }
     flat.push(b" ");
     self.flat_value(value_idx, flat)
   }
 
   // ---- structure helpers ----
-  /// The indexes of the first tokens of the members of the object or array at `open`.
-  fn member_indexes(&self, open: usize) -> Vec<usize> {
-    self.members(open).collect()
-  }
-
   /// Iterates the indexes of the first tokens of the members of the object or array at `open`.
   fn members(&self, open: usize) -> impl Iterator<Item = usize> {
-    let close = self.closes[open];
+    let close = self.toks[open].close();
     let is_array = self.toks[open].kind == Kind::ArrOpen;
     let mut idx = open + 1;
     std::iter::from_fn(move || {
@@ -811,7 +831,7 @@ impl Printer<'_> {
   /// Index just after the value starting at `i`.
   fn skip_value_index(&self, i: usize) -> usize {
     if is_open(self.toks[i].kind) {
-      self.closes[i] + 1
+      self.toks[i].close() + 1
     } else {
       i + 1
     }
@@ -845,7 +865,7 @@ impl Printer<'_> {
       if t.nl_before > 0 || t.kind != Kind::Block {
         break;
       }
-      let text = &self.src[t.start..t.end];
+      let text = &self.src[t.start()..t.end()];
       let first_line = text.split(|&b| b == b'\n').next().unwrap_or(text);
       width += 1 + char_width(first_line);
     }
@@ -864,14 +884,25 @@ impl Printer<'_> {
     if prefer_single_line {
       return false;
     }
-    let close = self.closes[open];
+    let close = self.toks[open].close();
     if self.originally_multiline(open) {
       return true;
     }
-    self.toks[close].end - self.toks[open].start > self.line_width * 2 && {
-      let lines = self.lines.get_or_init(|| token_lines(self.src, self.toks));
-      lines[open] == lines[close]
-    }
+    let (start, end) = (self.toks[open].start(), self.toks[close].end());
+    end - start > self.line_width * 2
+      && self.memoized(open, Question::KeepsMultiLine, || {
+        // what's within text that's known to be on one line is too, which saves looking through
+        // the same text again for each of the objects and arrays within a long line
+        let (line_start, line_end) = self.single_line_text.get();
+        if line_start <= start && end <= line_end {
+          return true;
+        }
+        let is_single_line = !self.src[start..end].contains(&b'\n');
+        if is_single_line {
+          self.single_line_text.set((start, end));
+        }
+        is_single_line
+      })
   }
 
   /// Did the source put the first member on a later line than the open token?
@@ -902,16 +933,16 @@ impl Printer<'_> {
     if !self.any_comments {
       return false;
     }
-    memoized(&self.forcing_comment_memo[open], || {
-      let close = self.closes[open];
+    self.memoized(open, Question::HasForcingComment, || {
+      let close = self.toks[open].close();
       let mut idx = open + 1;
       while idx < close {
         let t = &self.toks[idx];
         if is_open(t.kind) {
-          idx = self.closes[idx] + 1;
+          idx = self.toks[idx].close() + 1;
           continue;
         }
-        let spans_lines = t.kind == Kind::Block && self.src[t.start..t.end].contains(&b'\n');
+        let spans_lines = t.kind == Kind::Block && self.src[t.start()..t.end()].contains(&b'\n');
         if t.kind == Kind::Line || is_comment(t.kind) && (t.nl_before > 0 || spans_lines) {
           return true;
         }
@@ -927,15 +958,15 @@ impl Printer<'_> {
   fn structurally_multiline(&self, i: usize) -> bool {
     if self.is_ignored(i) {
       let end = self.skip_value_index(i);
-      return self.src[self.toks[i].start..self.toks[end - 1].end].contains(&b'\n');
+      return self.src[self.toks[i].start()..self.toks[end - 1].end()].contains(&b'\n');
     }
     let kind = self.toks[i].kind;
     if !is_open(kind) {
       return false;
     }
-    memoized(&self.multi_line_memo[i], || {
+    self.memoized(i, Question::StructurallyMultiLine, || {
       let is_array = kind == Kind::ArrOpen;
-      if self.closes[i] == i + 1 {
+      if self.toks[i].close() == i + 1 {
         return !is_array && self.originally_multiline(i);
       }
       if self.has_forcing_comment(i) {
@@ -951,7 +982,7 @@ impl Printer<'_> {
           self.structurally_multiline(member)
         } else if self.is_ignored(member) {
           let end = self.skip_value_index(self.object_value_index(member));
-          self.src[self.toks[member].start..self.toks[end - 1].end].contains(&b'\n')
+          self.src[self.toks[member].start()..self.toks[end - 1].end()].contains(&b'\n')
         } else {
           self.structurally_multiline(self.object_value_index(member))
         }
@@ -968,6 +999,19 @@ impl Printer<'_> {
     }
   }
 
+  /// The cached answer to `question` about the object or array at `open`, working it out with
+  /// `compute` the first time.
+  fn memoized(&self, open: usize, question: Question, compute: impl FnOnce() -> bool) -> bool {
+    let shift = question as u8;
+    let memo = &self.toks[open].memo;
+    if memo.get() >> shift & 1 == 1 {
+      return memo.get() >> shift & 2 == 2;
+    }
+    let answer = compute();
+    memo.set(memo.get() | (1 | u8::from(answer) << 1) << shift);
+    answer
+  }
+
   // ---- ignore comments ----
   /// Whether the member or value starting at `i` directly follows an ignore comment, so it's kept
   /// as written.
@@ -978,9 +1022,9 @@ impl Printer<'_> {
   fn is_ignore_comment(&self, idx: usize) -> bool {
     let t = &self.toks[idx];
     let text = if t.kind == Kind::Line {
-      &self.src[t.start + 2..t.end]
+      &self.src[t.start() + 2..t.end()]
     } else {
-      &self.src[t.start + 2..t.end - 2]
+      &self.src[t.start() + 2..t.end() - 2]
     };
     text_has_dprint_ignore(text, self.ignore_text.as_bytes())
   }
@@ -992,7 +1036,7 @@ impl Printer<'_> {
   /// (a backslash then a newline) is removed since it means nothing. Works on bytes, so text that
   /// isn't valid UTF-8 passes through.
   fn render_string(&self, t: &Token, buf: &mut Vec<u8>) {
-    let raw = &self.src[t.start..t.end];
+    let raw = &self.src[t.start()..t.end()];
     let is_single_quoted = raw[0] == b'\'';
     let inner = &raw[1..raw.len() - 1];
     buf.push(b'"');
@@ -1037,12 +1081,93 @@ impl Printer<'_> {
     buf.push(b'"');
   }
 
+  /// The width of the string at `t` once it's rendered by `render_string`.
+  fn string_width(&self, t: &Token) -> usize {
+    let raw = &self.src[t.start()..t.end()];
+    let is_single_quoted = raw[0] == b'\'';
+    let inner = &raw[1..raw.len() - 1];
+    // most strings are written as they are, like in `render_string`
+    if !inner
+      .iter()
+      .any(|&b| b < 0x20 || is_single_quoted && matches!(b, b'"' | b'\''))
+    {
+      return 2 + char_width(inner);
+    }
+    let is_special = |b: u8| b < 0x20 || b == b'\\' || is_single_quoted && b == b'"';
+    // the text between what's escaped is written as it is
+    let mut width = 2;
+    let mut run_start = 0;
+    let mut k = 0;
+    while k < inner.len() {
+      let c = inner[k];
+      if !is_special(c) {
+        k += 1;
+        continue;
+      }
+      width += char_width(&inner[run_start..k]);
+      k += 1;
+      if c == b'\\' {
+        match inner.get(k) {
+          Some(b'\n') => k += 1,
+          Some(b'\r') => {
+            k += 1;
+            if inner.get(k) == Some(&b'\n') {
+              k += 1;
+            }
+          }
+          Some(&c) if c < 0x20 => {
+            width += escaped_control_char_width(c);
+            k += 1;
+          }
+          Some(b'\'') if is_single_quoted => {
+            width += 1;
+            k += 1;
+          }
+          // the backslash, then what it escapes is written as it is, so it starts the next run
+          Some(_) => {
+            width += 1;
+            run_start = k;
+            k += 1;
+            continue;
+          }
+          None => width += 1,
+        }
+      } else if c == b'"' {
+        width += 2;
+      } else {
+        width += escaped_control_char_width(c);
+      }
+      run_start = k;
+    }
+    width + char_width(&inner[run_start..])
+  }
+
+  /// The width of the key at `t` once it's rendered by `render_key`.
+  fn key_width(&self, t: &Token) -> usize {
+    if t.kind == Kind::String {
+      self.string_width(t)
+    } else {
+      2 + char_width(&self.src[t.start()..t.end()])
+    }
+  }
+
+  /// The width of the comment at `t` once it's rendered on a single line by `render_comment`.
+  fn comment_width(&self, t: &Token) -> usize {
+    if t.kind == Kind::Block && !self.src[t.start()..t.end()].contains(&b'\n') {
+      return char_width(&self.src[t.start()..t.end()]);
+    }
+    // not something that goes on a single line, but measure it the same way anyway
+    let mut rendered = Vec::new();
+    self.render_comment(t, &mut rendered);
+    char_width(&rendered)
+  }
+
   fn render_key(&self, t: &Token, buf: &mut Vec<u8>) {
     if t.kind == Kind::String {
       self.render_string(t, buf);
     } else {
       buf.push(b'"');
-      buf.extend_from_slice(&self.src[t.start..t.end]);
+      buf.extend_from_slice(&self.src[t.start()..t.end()]);
       buf.push(b'"');
     }
   }
@@ -1050,7 +1175,7 @@ impl Printer<'_> {
   fn render_comment(&self, t: &Token, buf: &mut Vec<u8>) {
     if t.kind == Kind::Line {
       // text after the leading //
-      let text = &self.src[t.start + 2..t.end];
+      let text = &self.src[t.start() + 2..t.end()];
       let non_slash = text.iter().take_while(|&&c| c == b'/').count();
       let start = if self.force_space_after_slashes && text.get(non_slash) == Some(&b' ') {
         non_slash + 1
@@ -1068,7 +1193,7 @@ impl Printer<'_> {
       }
     } else {
       // block: /* + per-line trailing-trim (keep last line ws) + */, using the configured newlines
-      let inner = &self.src[t.start + 2..t.end - 2];
+      let inner = &self.src[t.start() + 2..t.end() - 2];
       buf.extend_from_slice(b"/*");
       let mut lines = inner.split(|&b| b == b'\n').peekable();
       while let Some(line) = lines.next() {
@@ -1103,18 +1228,19 @@ impl Printer<'_> {
   /// index after it.
   fn emit_flat(&mut self, i: usize, limit: usize) -> Option<usize> {
     self.emit(b""); // starts a new line after a line comment
-    let start = self.out.len();
     // render straight into the output, which is put back as it was when it doesn't fit
+    let mut out = std::mem::take(&mut self.out);
+    let start = out.len();
     let mut flat = Flat {
-      buf: std::mem::take(&mut self.out),
+      out: Some(&mut out),
       width: 0,
       limit,
     };
     let next = self.flat_value(i, &mut flat);
-    let fits = !flat.is_over();
-    self.out = flat.buf;
+    let (fits, width) = (!flat.is_over(), flat.width);
+    self.out = out;
     if fits {
-      self.col += flat.width;
+      self.col += width;
       Some(next)
     } else {
       self.out.truncate(start);
@@ -1122,10 +1248,26 @@ impl Printer<'_> {
     }
   }
 
+  /// Emits what `write` writes to the output.
+  fn emit_with(&mut self, write: impl FnOnce(&Self, &mut Vec<u8>)) {
+    self.emit(b""); // starts a new line after a line comment
+    let mut out = std::mem::take(&mut self.out);
+    let start = out.len();
+    write(self, &mut out);
+    let written = &out[start..];
+    if let Some(pos) = written.iter().rposition(|&c| c == b'\n') {
+      self.col = char_width(&written[pos + 1..]);
+      self.line_indent = 0;
+    } else {
+      self.col += char_width(written);
+    }
+    self.out = out;
+  }
+
   /// Emits the source text of the tokens from `start` up to `end` as it was written, other than
   /// using the configured newlines.
   fn emit_raw(&mut self, start: usize, end: usize) {
-    let raw = &self.src[self.toks[start].start..self.toks[end - 1].end];
+    let raw = &self.src[self.toks[start].start()..self.toks[end - 1].end()];
     let mut lines = raw.split(|&b| b == b'\n').peekable();
     while let Some(line) = lines.next() {
       if lines.peek().is_some() {
@@ -1168,9 +1310,7 @@ impl Printer<'_> {
   }
 
   fn emit_comment(&mut self, idx: usize) {
-    let mut buf = Vec::new();
-    self.render_comment(&self.toks[idx], &mut buf);
-    self.emit(&buf);
+    self.emit_with(|p, out| p.render_comment(&p.toks[idx], out));
     if self.toks[idx].kind == Kind::Line {
       self.line_comment_open = true;
     }
@@ -1184,34 +1324,6 @@ impl Printer<'_> {
     }
     self.indent(level);
     self.emit_comment(idx);
-  }
-}
-
-/// The line each token starts on in the source.
-fn token_lines(src: &[u8], toks: &[Token]) -> Vec<usize> {
-  let mut line = 0;
-  toks
-    .iter()
-    .map(|t| {
-      line += t.nl_before as usize;
-      let start_line = line;
-      if matches!(t.kind, Kind::Block | Kind::String) {
-        line += src[t.start..t.end].iter().filter(|&&b| b == b'\n').count();
-      }
-      start_line
-    })
-    .collect()
-}
-
-fn memoized(cell: &Cell<Memo>, compute: impl FnOnce() -> bool) -> bool {
-  match cell.get() {
-    Memo::Yes => true,
-    Memo::No => false,
-    Memo::Unknown => {
-      let result = compute();
-      cell.set(if result { Memo::Yes } else { Memo::No });
-      result
-    }
   }
 }
 
@@ -1288,6 +1400,14 @@ fn should_end_with_new_line(src: &[u8], kind: EofNewLineKind) -> bool {
   }
 }
 
+/// The width of a control character escaped by `push_escaped_control_char`.
+fn escaped_control_char_width(c: u8) -> usize {
+  match c {
+    b'\n' | b'\r' | b'\t' | 0x08 | 0x0C => 2,
+    _ => 6,
+  }
+}
+
 fn push_escaped_control_char(buf: &mut Vec<u8>, c: u8) {
   match c {
     b'\n' => buf.extend_from_slice(b"\\n"),
@@ -1295,6 +1415,56 @@ fn push_escaped_control_char(buf: &mut Vec<u8>, c: u8) {
     b'\t' => buf.extend_from_slice(b"\\t"),
     0x08 => buf.extend_from_slice(b"\\b"),
     0x0C => buf.extend_from_slice(b"\\f"),
-    _ => buf.extend_from_slice(format!("\\u{:04x}", c).as_bytes()),
+    _ => {
+      const HEX: &[u8; 16] = b"0123456789abcdef";
+      buf.extend_from_slice(b"\\u00");
+      buf.push(HEX[usize::from(c >> 4)]);
+      buf.push(HEX[usize::from(c & 0xf)]);
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::FormatMemory;
+  use crate::configuration::ConfigurationBuilder;
+  use crate::streaming::BumpVec;
+  use crate::streaming::tokenize;
+
+  #[test]
+  fn measures_strings_like_they_render() {
+    let strings: &[&[u8]] = &[
+      b"\"abc\"",
+      b"'abc'",
+      b"\"\\\\\"",
+      b"\"a\\\\\\\"b\"",
+      b"\"a\\nb\"",
+      b"\"a\nb\tc\x01\x1f\"",
+      b"\"a\\\nb\\\r\nc\\\rd\"",
+      b"\"a\\\tb\\\x02\"",
+      b"'a\\'b\"c\\\\'",
+      b"'\\\"'",
+      b"\"\xe6\x97\xa5\xe6\x9c\xac\\\xe8\xaa\x9e\n\"",
+      b"\"\xed\xa0\xb4\x01\xff\"",
+      b"\"trailing\\\\\"",
+    ];
+    let config = ConfigurationBuilder::new().build();
+    let memory = FormatMemory::new();
+    let arena = memory.arena_pool.create_arena();
+    for &string in strings {
+      let mut toks = BumpVec::new_in(arena.bump());
+      tokenize(string, &mut toks).unwrap();
+      assert_eq!(toks.len(), 1, "{}", String::from_utf8_lossy(string));
+      let printer = Printer::new(string, &toks, &config, false);
+      let mut rendered = Vec::new();
+      printer.render_string(&toks[0], &mut rendered);
+      assert_eq!(
+        printer.string_width(&toks[0]),
+        char_width(&rendered),
+        "{}",
+        String::from_utf8_lossy(string)
+      );
+    }
   }
 }
