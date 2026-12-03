@@ -142,7 +142,8 @@ fn tokenize(src: &[u8], toks: &mut BumpVec<Token>) -> Result<(), StreamError> {
       b' ' | b'\t' | b'\r' => i += 1,
       b'\n' => {
         nl_before += 1;
-        i += 1;
+        // most newlines are followed by indentation
+        i = skip_spaces(src, i + 1);
       }
       b'/' => {
         // comment
@@ -207,21 +208,19 @@ fn tokenize(src: &[u8], toks: &mut BumpVec<Token>) -> Result<(), StreamError> {
         let start = i;
         i += 1;
         loop {
-          if i >= n {
+          let Some(next) = find_quote_or_backslash(src, i, quote) else {
             return Err(StreamError {
               start,
               end: n,
               message: "Unterminated string literal",
             });
-          }
-          let c = src[i];
-          if c == b'\\' {
+          };
+          i = next;
+          if src[i] == b'\\' {
             i += 2;
-          } else if c == quote {
-            i += 1;
-            break;
           } else {
             i += 1;
+            break;
           }
         }
         toks.push(Token::new(Kind::String, start, i, nl_before));
@@ -249,6 +248,57 @@ fn tokenize(src: &[u8], toks: &mut BumpVec<Token>) -> Result<(), StreamError> {
     }
   }
   Ok(())
+}
+
+/// The index of the first byte at or after `i` that isn't a space, which looks at eight bytes at
+/// a time.
+#[inline(always)]
+fn skip_spaces(src: &[u8], mut i: usize) -> usize {
+  const SPACES: u64 = u64::from_ne_bytes([b' '; 8]);
+  while let Some(chunk) = src.get(i..i + 8) {
+    // the bytes that aren't spaces are the ones that aren't zero once the spaces are xored out
+    let not_spaces = u64::from_le_bytes(chunk.try_into().unwrap()) ^ SPACES;
+    if not_spaces != 0 {
+      return i + (not_spaces.trailing_zeros() / 8) as usize;
+    }
+    i += 8;
+  }
+  while src.get(i) == Some(&b' ') {
+    i += 1;
+  }
+  i
+}
+
+/// The index of the first `quote` or backslash at or after `i`, which looks at eight bytes at a
+/// time.
+#[inline(always)]
+fn find_quote_or_backslash(src: &[u8], mut i: usize, quote: u8) -> Option<usize> {
+  const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+  const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+  // sets the high bit of the lowest byte that's zero (and maybe of ones above it)
+  let zero_bytes = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;
+  // many strings are only a few bytes long, where looking at the bytes one at a time is faster
+  for _ in 0..4 {
+    match src.get(i) {
+      Some(&b) if b == quote || b == b'\\' => return Some(i),
+      Some(_) => i += 1,
+      None => return None,
+    }
+  }
+  let quotes = ONES * u64::from(quote);
+  let backslashes = ONES * u64::from(b'\\');
+  while let Some(chunk) = src.get(i..i + 8) {
+    let word = u64::from_le_bytes(chunk.try_into().unwrap());
+    let found = zero_bytes(word ^ quotes) | zero_bytes(word ^ backslashes);
+    if found != 0 {
+      return Some(i + (found.trailing_zeros() / 8) as usize);
+    }
+    i += 8;
+  }
+  src[i.min(src.len())..]
+    .iter()
+    .position(|&b| b == quote || b == b'\\')
+    .map(|offset| i + offset)
 }
 
 pub(crate) fn is_comment(k: Kind) -> bool {
@@ -522,5 +572,44 @@ mod tests {
   fn tokens_are_small() {
     // there's about one for every few bytes of JSON and they're all kept while formatting
     assert_eq!(std::mem::size_of::<Token>(), 12);
+  }
+
+  #[test]
+  fn finds_bytes_like_looking_at_each_one() {
+    // every length and position, so each is found within the bytes looked at one at a time, the
+    // eight at a time and the ones left over
+    let bytes = [b'a', b' ', b'"', b'\'', b'\\', 0xe6, 0x97, 0xa5];
+    for len in 0..40 {
+      for (fill, find) in [(b'a', b'"'), (b'a', b'\\'), (b' ', b'x'), (0xe6, b'\''), (b' ', b'\n')] {
+        for at in 0..=len {
+          let mut src = vec![fill; len];
+          if at < len {
+            src[at] = find;
+          }
+          for start in 0..=len {
+            for quote in [b'"', b'\''] {
+              let expected = (start..len).find(|&i| src[i] == quote || src[i] == b'\\');
+              assert_eq!(find_quote_or_backslash(&src, start, quote), expected, "{src:?} {start}");
+            }
+            let expected = (start..len).find(|&i| src[i] != b' ').unwrap_or(len);
+            assert_eq!(skip_spaces(&src, start), expected, "{src:?} {start}");
+          }
+        }
+      }
+      // bytes of every kind together
+      let src = bytes
+        .iter()
+        .cycle()
+        .skip(len)
+        .take(len + 9)
+        .copied()
+        .collect::<Vec<_>>();
+      for start in 0..=src.len() {
+        let expected = (start..src.len()).find(|&i| src[i] == b'"' || src[i] == b'\\');
+        assert_eq!(find_quote_or_backslash(&src, start, b'"'), expected, "{src:?} {start}");
+        let expected = (start..src.len()).find(|&i| src[i] != b' ').unwrap_or(src.len());
+        assert_eq!(skip_spaces(&src, start), expected, "{src:?} {start}");
+      }
+    }
   }
 }
