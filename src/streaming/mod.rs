@@ -9,9 +9,14 @@
 //! comment). Line width uses unicode display width (UAX#11), matching
 //! dprint-core, with an ASCII fast path.
 
+use std::cell::Cell;
+
 use crate::configuration::Configuration;
+use crate::format_memory::FormatMemory;
 
 mod printer;
+
+type BumpVec<'a, T> = dprint_core::formatting::bumpalo::collections::Vec<'a, T>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
@@ -27,12 +32,49 @@ pub(crate) enum Kind {
   Block, // /* */ comment
 }
 
-#[derive(Clone, Copy)]
+/// A token of the text, which is kept small since there's one for about every few bytes of
+/// JSON and they're all kept while formatting.
+#[derive(Clone)]
 pub(crate) struct Token {
+  start: u32,
+  /// Where the token ends, except for an open brace or bracket, which is one byte long, where
+  /// it's the index of the token that closes it.
+  end_or_close: u32,
   pub(crate) kind: Kind,
-  pub(crate) start: usize,
-  pub(crate) end: usize,
-  pub(crate) nl_before: u32,
+  /// How many newlines are between the token and the one before it (up to 255).
+  pub(crate) nl_before: u8,
+  /// The printer's cached answers to questions about an object or array, kept in an open token.
+  pub(crate) memo: Cell<u8>,
+}
+
+impl Token {
+  fn new(kind: Kind, start: usize, end: usize, nl_before: u32) -> Self {
+    Token {
+      start: start as u32,
+      end_or_close: end as u32,
+      kind,
+      nl_before: nl_before.min(u8::MAX as u32) as u8,
+      memo: Cell::new(0),
+    }
+  }
+
+  pub(crate) fn start(&self) -> usize {
+    self.start as usize
+  }
+
+  pub(crate) fn end(&self) -> usize {
+    if is_open(self.kind) {
+      self.start() + 1
+    } else {
+      self.end_or_close as usize
+    }
+  }
+
+  /// The index of the token that closes this open brace or bracket.
+  pub(crate) fn close(&self) -> usize {
+    debug_assert!(is_open(self.kind));
+    self.end_or_close as usize
+  }
 }
 
 /// A syntax error found by the streaming formatter (it validates as it goes
@@ -48,16 +90,49 @@ pub struct StreamError {
 /// Format JSON/JSONC bytes directly, no parser. Validates the grammar itself
 /// and returns `Err` with a byte range + message on a syntax error. Works on
 /// arbitrary bytes — invalid UTF-8 inside strings is preserved.
-pub fn format_streaming(src: &[u8], config: &Configuration, is_jsonc: bool) -> Result<Vec<u8>, StreamError> {
-  let mut toks = Vec::new();
+pub fn format_streaming(
+  src: &[u8],
+  config: &Configuration,
+  is_jsonc: bool,
+  memory: &FormatMemory,
+) -> Result<Vec<u8>, StreamError> {
+  if u32::try_from(src.len()).is_err() {
+    return Err(StreamError {
+      start: 0,
+      end: 0,
+      message: "Text is too large to format",
+    });
+  }
+  let arena = memory.arena_pool.create_arena();
+  let bump = arena.bump();
+  // growing the tokens in the bump would keep each smaller allocation they outgrow, so allocate
+  // about what they need up front
+  let mut toks = BumpVec::with_capacity_in(max_token_count(src), bump);
   // validate the tokens before a token that can't be read, so the first error is the one reported
   let token_error = tokenize(src, &mut toks).err();
-  let closes = validate(&toks, src, token_error)?;
-  Ok(printer::format(src, &toks, &closes, config, is_jsonc))
+  validate(&mut toks, src, token_error)?;
+  Ok(printer::format(src, &toks, config, is_jsonc))
+}
+
+/// About the most tokens the text has. A string or word is followed by punctuation or is the last
+/// token, so there are at most about twice as many tokens as punctuation, plus the comments.
+/// Text that leaves out commas can have more.
+fn max_token_count(src: &[u8]) -> usize {
+  // counting without branches in chunks small enough to count in a byte vectorizes well
+  let punctuation_and_slashes = src
+    .chunks(255)
+    .map(|chunk| {
+      chunk.iter().fold(0u8, |count, &b| {
+        count
+          + u8::from((b == b'{') | (b == b'}') | (b == b'[') | (b == b']') | (b == b',') | (b == b':') | (b == b'/'))
+      }) as usize
+    })
+    .sum::<usize>();
+  punctuation_and_slashes * 2 + 1
 }
 
 /// Reads the tokens of the text into `toks`, stopping at one that can't be read.
-fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
+fn tokenize(src: &[u8], toks: &mut BumpVec<Token>) -> Result<(), StreamError> {
   let mut i = 0;
   let mut nl_before = 0u32;
   let n = src.len();
@@ -90,12 +165,7 @@ fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
             if end > start + 2 && src[end - 1] == b'\r' {
               end -= 1;
             }
-            toks.push(Token {
-              kind: Kind::Line,
-              start,
-              end,
-              nl_before,
-            });
+            toks.push(Token::new(Kind::Line, start, end, nl_before));
           }
           _ => {
             let start = i;
@@ -114,12 +184,7 @@ fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
               }
               i += 1;
             }
-            toks.push(Token {
-              kind: Kind::Block,
-              start,
-              end: i,
-              nl_before,
-            });
+            toks.push(Token::new(Kind::Block, start, i, nl_before));
           }
         }
         nl_before = 0;
@@ -133,12 +198,7 @@ fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
           b',' => Kind::Comma,
           _ => Kind::Colon,
         };
-        toks.push(Token {
-          kind,
-          start: i,
-          end: i + 1,
-          nl_before,
-        });
+        toks.push(Token::new(kind, i, i + 1, nl_before));
         nl_before = 0;
         i += 1;
       }
@@ -164,12 +224,7 @@ fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
             i += 1;
           }
         }
-        toks.push(Token {
-          kind: Kind::String,
-          start,
-          end: i,
-          nl_before,
-        });
+        toks.push(Token::new(Kind::String, start, i, nl_before));
         nl_before = 0;
       }
       _ => {
@@ -188,12 +243,7 @@ fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
             message: "Unexpected token",
           });
         }
-        toks.push(Token {
-          kind: Kind::Word,
-          start,
-          end: i,
-          nl_before,
-        });
+        toks.push(Token::new(Kind::Word, start, i, nl_before));
         nl_before = 0;
       }
     }
@@ -225,19 +275,18 @@ const MAX_NESTING_DEPTH: usize = 512;
 /// It also records the index of the token that closes each object and array, so the printer can
 /// step over a value without walking its contents.
 struct Validator<'a> {
-  toks: &'a [Token],
+  toks: &'a mut [Token],
   src: &'a [u8],
   /// The error for the token that couldn't be read after the tokens, if any.
   token_error: Option<StreamError>,
   i: usize,
   depth: usize,
-  closes: Vec<usize>,
 }
 
 impl Validator<'_> {
   fn value(&mut self, in_property: bool) -> Result<(), StreamError> {
     self.skip_comments();
-    let Some(t) = self.toks.get(self.i).copied() else {
+    let Some(t) = self.toks.get(self.i).cloned() else {
       return Err(if in_property {
         self.eof("Expected value after colon in object property")
       } else {
@@ -264,7 +313,7 @@ impl Validator<'_> {
     let open = self.enter()?;
     loop {
       self.skip_comments();
-      let Some(t) = self.toks.get(self.i).copied() else {
+      let Some(t) = self.toks.get(self.i).cloned() else {
         return Err(self.unterminated(open, "Unterminated object"));
       };
       if t.kind == Kind::ObjClose {
@@ -340,7 +389,7 @@ impl Validator<'_> {
 
   /// Steps out of the object or array opened at `open`, which closes at the current token.
   fn exit(&mut self, open: usize) {
-    self.closes[open] = self.i;
+    self.toks[open].end_or_close = self.i as u32;
     self.depth -= 1;
     self.i += 1;
   }
@@ -352,7 +401,7 @@ impl Validator<'_> {
   }
 
   fn check_word(&self, t: &Token) -> Result<(), StreamError> {
-    let first_char = std::str::from_utf8(&self.src[t.start..t.end])
+    let first_char = std::str::from_utf8(&self.src[t.start()..t.end()])
       .ok()
       .and_then(|s| s.chars().next());
     match first_char {
@@ -360,8 +409,8 @@ impl Validator<'_> {
       _ => {
         let len = first_char.map(|c| c.len_utf8()).unwrap_or(1);
         Err(StreamError {
-          start: t.start,
-          end: t.start + len,
+          start: t.start(),
+          end: t.start() + len,
           message: "Unexpected token",
         })
       }
@@ -382,7 +431,7 @@ impl Validator<'_> {
   /// when the text ends there.
   fn unterminated(&self, open: usize, message: &'static str) -> StreamError {
     self.token_error.clone().unwrap_or(StreamError {
-      start: self.toks[open].start,
+      start: self.toks[open].start(),
       end: self.src.len(),
       message,
     })
@@ -391,8 +440,8 @@ impl Validator<'_> {
 
 fn error_at(t: &Token, message: &'static str) -> StreamError {
   StreamError {
-    start: t.start,
-    end: t.end,
+    start: t.start(),
+    end: t.end(),
     message,
   }
 }
@@ -407,29 +456,29 @@ fn unexpected_message(kind: Kind) -> &'static str {
   }
 }
 
-/// Validates the tokens, returning the index of the token that closes each object and array
-/// (indexed by the open token's index). `token_error` is the error for a token after them that
-/// couldn't be read, which is returned unless there's an error before it.
-fn validate(toks: &[Token], src: &[u8], token_error: Option<StreamError>) -> Result<Vec<usize>, StreamError> {
+/// Validates the tokens, storing the index of the token that closes each object and array in its
+/// open token. `token_error` is the error for a token after them that couldn't be read, which is
+/// returned unless there's an error before it.
+fn validate(toks: &mut [Token], src: &[u8], token_error: Option<StreamError>) -> Result<(), StreamError> {
+  let len = toks.len();
   let mut v = Validator {
     toks,
     src,
     token_error,
     i: 0,
     depth: 0,
-    closes: vec![0; toks.len()],
   };
   v.skip_comments();
-  if v.i < toks.len() {
+  if v.i < len {
     v.value(false)?;
     v.skip_comments();
-    if let Some(t) = toks.get(v.i) {
+    if let Some(t) = v.toks.get(v.i) {
       return Err(error_at(t, "Text cannot contain more than one JSON value"));
     }
   }
   match v.token_error {
     Some(err) => Err(err),
-    None => Ok(v.closes),
+    None => Ok(()),
   }
 }
 
@@ -452,7 +501,7 @@ mod tests {
     let mut input = b"{\n\"a\":\"".to_vec();
     input.extend_from_slice(&[0xed, 0xa0, 0xb4]); // lone surrogate, invalid UTF-8
     input.extend_from_slice(b"\"}");
-    let out = format_streaming(&input, &default_config(), false).expect("should format");
+    let out = format_streaming(&input, &default_config(), false, &FormatMemory::new()).expect("should format");
     // bytes preserved verbatim inside the string (input was written multi-line)
     let mut expected = b"{\n  \"a\": \"".to_vec();
     expected.extend_from_slice(&[0xed, 0xa0, 0xb4]);
@@ -462,8 +511,16 @@ mod tests {
 
   #[test]
   fn reports_syntax_error_without_a_parser() {
-    let err = format_streaming(b"{ &*&* }", &default_config(), false).err().unwrap();
+    let err = format_streaming(b"{ &*&* }", &default_config(), false, &FormatMemory::new())
+      .err()
+      .unwrap();
     assert_eq!(err.message, "Unexpected token");
     assert_eq!((err.start, err.end), (2, 3)); // the `&`
+  }
+
+  #[test]
+  fn tokens_are_small() {
+    // there's about one for every few bytes of JSON and they're all kept while formatting
+    assert_eq!(std::mem::size_of::<Token>(), 12);
   }
 }

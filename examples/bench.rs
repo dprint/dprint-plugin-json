@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use dprint_core::configuration::*;
+use dprint_plugin_json::FormatMemory;
 use dprint_plugin_json::configuration::resolve_config;
 use dprint_plugin_json::format_text;
 
@@ -48,6 +49,8 @@ fn main() {
   let global = GlobalConfiguration::default();
   let config = resolve_config(ConfigKeyMap::new(), &global).config;
   let path = Path::new("file.json");
+  // reused between formats like a plugin does
+  let memory = FormatMemory::new();
 
   for &(n, iters) in &[(1_000usize, 200u32), (20_000, 20)] {
     for &pretty in &[false, true] {
@@ -55,7 +58,7 @@ fn main() {
       let kind = if pretty { "pretty" } else { "minified" };
       println!("\n== n={n} {kind} ({} bytes) ==", input.len());
       time("format_text (stream, no parse)", iters, || {
-        std::hint::black_box(format_text(path, &input, &config).unwrap());
+        std::hint::black_box(format_text(path, &input, &config, &memory).unwrap());
       });
     }
   }

@@ -15,6 +15,7 @@ use jsonc_parser::parse_to_ast;
 use jsonc_parser::tokens::Token;
 
 use super::configuration::Configuration;
+use super::format_memory::FormatMemory;
 use super::format_text::FormatError;
 use super::format_text::format_text;
 use super::format_text::format_text_inner;
@@ -37,30 +38,31 @@ pub fn format_text_range(
   text: &str,
   range: Range<usize>,
   config: &Configuration,
+  memory: &FormatMemory,
 ) -> Result<Option<String>, FormatError> {
   let body = strip_bom(text);
   let bom_len = text.len() - body.len();
   let end = range.end.saturating_sub(bom_len).min(body.len());
   let range = range.start.saturating_sub(bom_len).min(end)..end;
   if range.start == 0 && range.end == body.len() {
-    return format_text(path, text, config);
+    return format_text(path, text, config, memory);
   }
 
   // the streaming formatter reports the syntax errors and accepts some text the parser doesn't, so
   // text that doesn't parse is formatted as a whole
   let Some(parse_result) = parse(body) else {
-    return format_text(path, text, config);
+    return format_text(path, text, config, memory);
   };
   let Some(root) = &parse_result.value else {
-    return format_text(path, text, config);
+    return format_text(path, text, config, memory);
   };
   let levels = match find_levels(root, &range) {
-    Target::File => return format_text(path, text, config),
+    Target::File => return format_text(path, text, config, memory),
     Target::Nothing => return Ok(None),
     Target::Levels(levels) => levels,
   };
 
-  let formatted = format_text_inner(path, body, config, Some(&sections_to_reorder(&levels, &range)))?;
+  let formatted = format_text_inner(path, body, config, Some(&sections_to_reorder(&levels, &range)), memory)?;
   let commas = parse_result
     .tokens
     .iter()
@@ -392,6 +394,7 @@ fn with_file_new_lines<'a>(formatted: &'a str, file_text: &str) -> Cow<'a, str> 
 
 #[cfg(test)]
 mod tests {
+  use crate::FormatMemory;
   use crate::configuration::ConfigurationBuilder;
 
   use super::*;
@@ -402,9 +405,15 @@ mod tests {
     let config = ConfigurationBuilder::new().build();
     let text = "\u{FEFF}{\n  \"a\":1,\n  \"b\":2\n}\n";
     let start = text.find("\"b\"").unwrap();
-    let output = format_text_range(Path::new("/file.json"), text, start..start + 5, &config)
-      .unwrap()
-      .unwrap();
+    let output = format_text_range(
+      Path::new("/file.json"),
+      text,
+      start..start + 5,
+      &config,
+      &FormatMemory::new(),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(output, "\u{FEFF}{\n  \"a\":1,\n  \"b\": 2\n}\n");
   }
 
@@ -424,8 +433,14 @@ mod tests {
 
   fn format_b(config: &Configuration, text: &str) -> String {
     let start = text.find("\"b\"").unwrap();
-    format_text_range(Path::new("/file.json"), text, start..start + 3, config)
-      .unwrap()
-      .unwrap()
+    format_text_range(
+      Path::new("/file.json"),
+      text,
+      start..start + 3,
+      config,
+      &FormatMemory::new(),
+    )
+    .unwrap()
+    .unwrap()
   }
 }
