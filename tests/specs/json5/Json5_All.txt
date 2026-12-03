@@ -4,6 +4,18 @@
 [expect]
 { "a": .5, "b": +5, "c": 5., "d": Infinity, "e": -Infinity, "f": NaN, "g": 0xFF, "h": 5.e3 }
 
+== should quote short unquoted property names of an object on multiple lines ==
+{
+  a: 1,
+  bc: 'd',
+}
+
+[expect]
+{
+  "a": 1,
+  "bc": "d",
+}
+
 == should quote json5 property names ==
 {$key: 1, _a$b: 2, true: 3, false: 4, null: 5, NaN: 6, Infinity: 7}
 
