@@ -1,0 +1,50 @@
+== should keep block comments around the colon of a single line object ==
+{"a": /* c */ 1, "b" /* d */: 2}
+
+[expect]
+{ "a": /* c */ 1, "b" /* d */: 2 }
+
+== should keep block comments around the colon of a nested single line object ==
+{"x": {"a": /* c */ 1}}
+
+[expect]
+{ "x": { "a": /* c */ 1 } }
+
+== should keep block comments on the key's line around the colon ==
+{
+  "a" /* x */ : /* y */ 1
+}
+
+[expect]
+{
+  "a" /* x */: /* y */ 1
+}
+
+== should not put what follows a line comment before the colon on its line ==
+{
+  "a" // c
+  : /* b */ 1,
+  "b": 2
+}
+
+[expect]
+{
+  "a" // c
+  : /* b */ 1,
+  "b": 2
+}
+
+== should move own line comments before the colon after it ==
+{
+  "a" // c
+  // d
+  : 1
+}
+
+[expect]
+{
+  "a" // c
+  :
+  // d
+  1
+}

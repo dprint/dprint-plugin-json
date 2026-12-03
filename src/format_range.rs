@@ -6,16 +6,18 @@ use std::path::Path;
 
 use dprint_core::configuration::NewLineKind;
 use dprint_core::configuration::resolve_new_line_kind;
-use dprint_core::formatting::ArenaPool;
+use jsonc_parser::CollectOptions;
+use jsonc_parser::CommentCollectionStrategy;
+use jsonc_parser::ParseResult;
 use jsonc_parser::ast::Value;
 use jsonc_parser::common::Ranged;
+use jsonc_parser::parse_to_ast;
 use jsonc_parser::tokens::Token;
 
 use super::configuration::Configuration;
 use super::format_text::FormatError;
+use super::format_text::format_text;
 use super::format_text::format_text_inner;
-use super::format_text::format_text_with_arena_pool;
-use super::format_text::parse;
 use super::format_text::strip_bom;
 
 /// Formats only the part of the text within the provided byte range.
@@ -36,48 +38,29 @@ pub fn format_text_range(
   range: Range<usize>,
   config: &Configuration,
 ) -> Result<Option<String>, FormatError> {
-  format_text_range_with_arena_pool(path, text, range, config, None)
-}
-
-/// Formats only the part of the text within the provided byte range, creating the arenas for
-/// formatting from the pool when given one.
-pub(crate) fn format_text_range_with_arena_pool(
-  path: &Path,
-  text: &str,
-  range: Range<usize>,
-  config: &Configuration,
-  arena_pool: Option<&ArenaPool>,
-) -> Result<Option<String>, FormatError> {
   let body = strip_bom(text);
   let bom_len = text.len() - body.len();
   let end = range.end.saturating_sub(bom_len).min(body.len());
   let range = range.start.saturating_sub(bom_len).min(end)..end;
   if range.start == 0 && range.end == body.len() {
-    return format_text_with_arena_pool(path, text, config, arena_pool);
+    return format_text(path, text, config);
   }
 
-  let parse_result = parse(body)?;
+  // the streaming formatter reports the syntax errors and accepts some text the parser doesn't, so
+  // text that doesn't parse is formatted as a whole
+  let Some(parse_result) = parse(body) else {
+    return format_text(path, text, config);
+  };
   let Some(root) = &parse_result.value else {
-    return format_text_with_arena_pool(path, text, config, arena_pool);
+    return format_text(path, text, config);
   };
   let levels = match find_levels(root, &range) {
-    Target::File => return format_text_with_arena_pool(path, text, config, arena_pool),
+    Target::File => return format_text(path, text, config),
     Target::Nothing => return Ok(None),
     Target::Levels(levels) => levels,
   };
 
-  let formatted = format_text_inner(
-    path,
-    body,
-    config,
-    Some(&sections_to_reorder(&levels, &range)),
-    arena_pool,
-  )?;
-  let formatted_parse_result = parse(&formatted)?;
-  let formatted_root = formatted_parse_result
-    .value
-    .as_ref()
-    .expect("formatted text should have a value");
+  let formatted = format_text_inner(path, body, config, Some(&sections_to_reorder(&levels, &range)))?;
   let commas = parse_result
     .tokens
     .iter()
@@ -85,7 +68,11 @@ pub(crate) fn format_text_range_with_arena_pool(
     .filter(|token| matches!(token.token, Token::Comma))
     .map(|token| token.range.start)
     .collect::<Vec<_>>();
-  let result = match find_replacement(&levels, body, &commas, formatted_root, &formatted) {
+  // the formatted text should always parse, but format the whole file rather than panic if it doesn't
+  let formatted_parse_result = parse(&formatted);
+  let formatted_root = formatted_parse_result.as_ref().and_then(|result| result.value.as_ref());
+  let replacement = formatted_root.and_then(|root| find_replacement(&levels, body, &commas, root, &formatted));
+  let result = match replacement {
     Some(replacement) => format!(
       "{}{}{}",
       &text[..bom_len + replacement.original.start],
@@ -96,6 +83,18 @@ pub(crate) fn format_text_range_with_arena_pool(
     None => formatted,
   };
   if result == text { Ok(None) } else { Ok(Some(result)) }
+}
+
+fn parse(text: &str) -> Option<ParseResult<'_>> {
+  parse_to_ast(
+    text,
+    &CollectOptions {
+      comments: CommentCollectionStrategy::Off,
+      tokens: true,
+    },
+    &Default::default(),
+  )
+  .ok()
 }
 
 enum Target<'a> {

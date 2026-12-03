@@ -1,0 +1,27 @@
+== should ignore the root value ==
+// dprint-ignore
+[1,   2]
+
+[expect]
+// dprint-ignore
+[1,   2]
+
+== should ignore a member after an ignore comment at the end of the previous line ==
+{
+  "a": 1, // dprint-ignore
+  "b": [1,   2],
+  "c": [1,   2]
+}
+
+[expect]
+{
+  "a": 1, // dprint-ignore
+  "b": [1,   2],
+  "c": [1, 2]
+}
+
+== should ignore a property value ==
+{"a": /* dprint-ignore */ [1,   2], "b": [1,   2]}
+
+[expect]
+{ "a": /* dprint-ignore */ [1,   2], "b": [1, 2] }

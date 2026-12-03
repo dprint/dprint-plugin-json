@@ -14,8 +14,8 @@ use dprint_core::plugins::SyncPluginHandler;
 
 use super::configuration::Configuration;
 use super::configuration::resolve_config;
-use super::format_range::format_text_range_with_arena_pool;
-use super::format_text::format_text_with_arena_pool;
+use super::format_range::format_text_range;
+use super::format_text::format_bytes;
 
 struct JsonPluginHandler;
 
@@ -53,7 +53,9 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
         version
       ),
       update_url: Some("https://plugins.dprint.dev/dprint/dprint-plugin-json/latest.json".to_string()),
-      supports_range_formatting: Some(true),
+      supports_range_formatting: true,
+      // formatting the output again can still change it in rare cases
+      skip_stable_format: false,
     }
   }
 
@@ -66,19 +68,18 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
     request: SyncFormatRequest<Configuration>,
     _format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
   ) -> FormatResult {
-    let file_text = String::from_utf8(request.file_bytes)?;
-    match request.range {
-      Some(range) => format_text_range_with_arena_pool(
-        request.file_path,
-        &file_text,
-        range,
-        request.config,
-        Some(request.arena_pool),
-      ),
-      None => format_text_with_arena_pool(request.file_path, &file_text, request.config, Some(request.arena_pool)),
-    }
-    .map(|maybe_text| maybe_text.map(|t| t.into_bytes()))
-    .map_err(FormatError::new)
+    let result = match request.range {
+      // range formatting finds the members to replace with a parser that needs text, so a file
+      // that isn't valid UTF-8 is left as it is rather than formatting more than the range
+      Some(range) => match std::str::from_utf8(&request.file_bytes) {
+        Ok(file_text) => format_text_range(request.file_path, file_text, range, request.config)
+          .map(|maybe_text| maybe_text.map(|text| text.into_bytes())),
+        Err(_) => Ok(None),
+      },
+      // the bytes are formatted directly, so a file that isn't valid UTF-8 can be formatted
+      None => format_bytes(request.file_path, &request.file_bytes, request.config),
+    };
+    result.map_err(FormatError::new)
   }
 }
 

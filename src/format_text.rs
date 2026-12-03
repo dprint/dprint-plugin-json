@@ -1,59 +1,65 @@
 use std::borrow::Cow;
 use std::path::Path;
 
-use dprint_core::configuration::resolve_new_line_kind;
-use dprint_core::formatting::Arena;
-use dprint_core::formatting::ArenaPool;
-use dprint_core::formatting::PrintOptions;
-use jsonc_parser::CollectOptions;
-use jsonc_parser::CommentCollectionStrategy;
-use jsonc_parser::ParseResult;
-use jsonc_parser::errors::ParseError;
-use jsonc_parser::parse_to_ast;
-
 use super::configuration::Configuration;
 use super::configuration::TrailingCommaKind;
-use super::generation::generate;
 use super::glob;
 use super::package_json;
+use crate::streaming::StreamError;
+use crate::streaming::format_streaming;
 
 /// Error that occurs while formatting.
 ///
 /// The [`Display`](std::fmt::Display) output is a formatted diagnostic, while
-/// the underlying [`ParseError`] can be recovered via [`Error::source`](std::error::Error::source).
+/// the underlying [`StreamError`] can be recovered via [`Error::source`](std::error::Error::source).
 #[derive(Debug, thiserror::Error)]
 #[error("{diagnostic}")]
 pub struct FormatError {
   diagnostic: String,
   #[source]
-  source: ParseError,
+  source: StreamError,
 }
 
 impl FormatError {
-  /// The error message without position or source highlight (ex. `Unexpected token`).
-  pub fn message(&self) -> String {
-    self.source.kind().to_string()
+  fn new(error: StreamError, bytes: &[u8]) -> Self {
+    // the diagnostic needs text, so measure the positions in it for when the bytes aren't valid UTF-8
+    let text = String::from_utf8_lossy(bytes);
+    let position = |byte_index: usize| match &text {
+      Cow::Borrowed(_) => byte_index,
+      Cow::Owned(_) => String::from_utf8_lossy(&bytes[..byte_index]).len(),
+    };
+    let range = (position(error.start), position(error.end));
+    let diagnostic = dprint_core::formatting::utils::string_utils::format_diagnostic(Some(range), error.message, &text);
+    FormatError {
+      diagnostic,
+      source: error,
+    }
   }
 
-  /// The parser error that caused this formatting error.
-  pub fn parse_error(&self) -> &ParseError {
+  /// The error message without position or source highlight (ex. `Unexpected token`).
+  pub fn message(&self) -> String {
+    self.source.message.to_string()
+  }
+
+  /// The syntax error that caused this formatting error.
+  pub fn stream_error(&self) -> &StreamError {
     &self.source
   }
 }
 
 pub fn format_text(path: &Path, text: &str, config: &Configuration) -> Result<Option<String>, FormatError> {
-  format_text_with_arena_pool(path, text, config, None)
+  let result = format_text_inner(path, text, config, None)?;
+  if result == text { Ok(None) } else { Ok(Some(result)) }
 }
 
-/// Formats a file, creating the arena for formatting from the pool when given one.
-pub(crate) fn format_text_with_arena_pool(
-  path: &Path,
-  text: &str,
-  config: &Configuration,
-  arena_pool: Option<&ArenaPool>,
-) -> Result<Option<String>, FormatError> {
-  let result = format_text_inner(path, text, config, None, arena_pool)?;
-  if result == text { Ok(None) } else { Ok(Some(result)) }
+/// Formats the bytes of a file, which don't need to be valid UTF-8, returning `None` when they're
+/// already formatted.
+///
+/// Bytes that aren't valid UTF-8 (ex. within a string) are kept as they are. The `package.json`
+/// conventions are only applied to text that's valid UTF-8.
+pub fn format_bytes(path: &Path, bytes: &[u8], config: &Configuration) -> Result<Option<Vec<u8>>, FormatError> {
+  let result = format_bytes_inner(path, bytes, config, None)?;
+  if result == bytes { Ok(None) } else { Ok(Some(result)) }
 }
 
 /// Formats a file, only applying the `package.json` conventions to the sections that are the
@@ -63,82 +69,46 @@ pub(crate) fn format_text_inner(
   text: &str,
   config: &Configuration,
   package_json_sections: Option<&[usize]>,
-  arena_pool: Option<&ArenaPool>,
 ) -> Result<String, FormatError> {
-  let text = strip_bom(text);
-  let text = if config.package_json_apply_conventions && package_json::is_package_json_file(path) {
-    match package_json_sections {
-      Some(sections) => package_json::apply_conventions_to_sections(text, config, sections),
-      None => package_json::apply_conventions(text, config),
+  let bytes = format_bytes_inner(path, text.as_bytes(), config, package_json_sections)?;
+  // the formatter only moves the input's bytes around and adds ASCII, so valid UTF-8 stays valid
+  Ok(String::from_utf8(bytes).expect("formatted output is valid UTF-8"))
+}
+
+fn format_bytes_inner(
+  path: &Path,
+  bytes: &[u8],
+  config: &Configuration,
+  package_json_sections: Option<&[usize]>,
+) -> Result<Vec<u8>, FormatError> {
+  let bytes = bytes.strip_prefix(BOM.as_bytes()).unwrap_or(bytes);
+  let bytes = if config.package_json_apply_conventions && package_json::is_package_json_file(path) {
+    // the conventions need to parse the text, so they can't apply to text that isn't valid UTF-8
+    match std::str::from_utf8(bytes) {
+      Ok(text) => {
+        let text = match package_json_sections {
+          Some(sections) => package_json::apply_conventions_to_sections(text, config, sections),
+          None => package_json::apply_conventions(text, config),
+        };
+        match text {
+          Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
+          Cow::Owned(text) => Cow::Owned(text.into_bytes()),
+        }
+      }
+      Err(_) => Cow::Borrowed(bytes),
     }
   } else {
-    Cow::Borrowed(text)
+    Cow::Borrowed(bytes)
   };
-  let parse_result = parse(&text)?;
   // only used for jsonc trailing commas, so avoid matching the path otherwise
   let is_jsonc = config.trailing_commas == TrailingCommaKind::Jsonc && is_jsonc_file(path, config);
-  // the arena is created after the parsed file so the print items can borrow from it
-  let arena = create_arena(arena_pool);
-  let print_items = generate(&arena, &parse_result, &text, config, is_jsonc);
-  Ok(dprint_core::formatting::print(
-    print_items,
-    config_to_print_options(&text, config),
-  ))
+  format_streaming(&bytes, config, is_jsonc).map_err(|err| FormatError::new(err, &bytes))
 }
 
-#[cfg(feature = "tracing")]
-pub fn trace_file(text: &str, config: &Configuration) -> dprint_core::formatting::TracingResult {
-  let parse_result = parse(text).unwrap();
-  let arena = Arena::new();
-  dprint_core::formatting::trace_printing(
-    generate(&arena, &parse_result, text, config, false),
-    config_to_print_options(text, config),
-  )
-}
+const BOM: &str = "\u{FEFF}";
 
 pub(crate) fn strip_bom(text: &str) -> &str {
-  text.strip_prefix("\u{FEFF}").unwrap_or(text)
-}
-
-pub(crate) fn parse(text: &str) -> Result<ParseResult<'_>, FormatError> {
-  let parse_result = parse_to_ast(
-    text,
-    &CollectOptions {
-      comments: CommentCollectionStrategy::Separate,
-      tokens: true,
-    },
-    &Default::default(),
-  );
-  match parse_result {
-    Ok(result) => Ok(result),
-    Err(err) => {
-      let diagnostic = dprint_core::formatting::utils::string_utils::format_diagnostic(
-        Some((err.range().start, err.range().end)),
-        &err.kind().to_string(),
-        text,
-      );
-      Err(FormatError {
-        diagnostic,
-        source: err,
-      })
-    }
-  }
-}
-
-fn create_arena(arena_pool: Option<&ArenaPool>) -> Arena {
-  match arena_pool {
-    Some(arena_pool) => arena_pool.create_arena(),
-    None => Arena::new(),
-  }
-}
-
-fn config_to_print_options(text: &str, config: &Configuration) -> PrintOptions {
-  PrintOptions {
-    indent_width: config.indent_width,
-    max_width: config.line_width,
-    use_tabs: config.use_tabs,
-    new_line_text: resolve_new_line_kind(text, config.new_line_kind),
-  }
+  text.strip_prefix(BOM).unwrap_or(text)
 }
 
 fn is_jsonc_file(path: &Path, config: &Configuration) -> bool {
@@ -342,6 +312,94 @@ mod tests {
     assert_eq!(format(&config, r#"'a\\\'b"c'"#), r#""a\\'b\"c""#.to_string() + "\n");
     // other json5 escapes are left alone
     assert_eq!(format(&config, r#""\x41\v\0""#), r#""\x41\v\0""#.to_string() + "\n");
+  }
+
+  #[test]
+  fn block_comment_lines_use_the_configured_newline() {
+    // the spec files can't express this since they normalize newlines
+    let config = ConfigurationBuilder::new()
+      .new_line_kind(NewLineKind::CarriageReturnLineFeed)
+      .build();
+    assert_eq!(
+      format(&config, "{\n  /* a\n     b */\n  \"a\": 1\n}\n"),
+      "{\r\n  /* a\r\n     b */\r\n  \"a\": 1\r\n}\r\n"
+    );
+    assert_eq!(
+      format(&config, "{\n  // dprint-ignore\n  \"a\": [1,\n    2]\n}\n"),
+      "{\r\n  // dprint-ignore\r\n  \"a\": [1,\r\n    2]\r\n}\r\n"
+    );
+  }
+
+  #[test]
+  fn errors_on_too_deep_nesting() {
+    let config = ConfigurationBuilder::new().build();
+    let text = format!("{}{}", "[".repeat(512), "]".repeat(512));
+    assert!(format_text(Path::new("/file.json"), &text, &config).is_ok());
+    let text = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let err = format_text(Path::new("/file.json"), &text, &config).err().unwrap();
+    assert_eq!(err.message(), "Maximum nesting depth exceeded");
+    assert_eq!((err.stream_error().start, err.stream_error().end), (512, 513));
+  }
+
+  #[test]
+  fn error_messages() {
+    let config = ConfigurationBuilder::new().build();
+    let message = |text: &str| {
+      format_text(Path::new("/file.json"), text, &config)
+        .err()
+        .unwrap()
+        .message()
+    };
+    assert_eq!(message("{\"a\": 1"), "Unterminated object");
+    assert_eq!(message("[1, 2"), "Unterminated array");
+    assert_eq!(
+      message("{\"a\" 1}"),
+      "Expected colon after the string or word in object property"
+    );
+    assert_eq!(message("{\"a\":"), "Expected value after colon in object property");
+    assert_eq!(message("{,}"), "Unexpected token in object");
+    assert_eq!(message("[1,,]"), "Unexpected comma");
+    assert_eq!(message("[}"), "Unexpected close brace");
+    assert_eq!(message("]"), "Unexpected close bracket");
+  }
+
+  #[test]
+  fn formats_bytes_that_are_not_valid_utf8() {
+    let config = ConfigurationBuilder::new().build();
+    let mut input = b"{\"a\":\"".to_vec();
+    input.extend_from_slice(&[0xed, 0xa0, 0xb4]); // a lone surrogate, which isn't valid UTF-8
+    input.extend_from_slice(b"\" /* \xff */}");
+    let output = format_bytes(Path::new("/package.json"), &input, &config)
+      .unwrap()
+      .unwrap();
+    let mut expected = b"{ \"a\": \"".to_vec();
+    expected.extend_from_slice(&[0xed, 0xa0, 0xb4]);
+    expected.extend_from_slice(b"\" /* \xff */ }\n");
+    assert_eq!(output, expected);
+    assert_eq!(
+      format_bytes(Path::new("/package.json"), &output, &config).unwrap(),
+      None
+    );
+
+    // the diagnostic points at the error in the text with the invalid bytes replaced
+    let err = format_bytes(Path::new("/file.json"), b"[\"\xff\", &]", &config)
+      .err()
+      .unwrap();
+    assert_eq!(
+      err.to_string(),
+      "Line 1, column 7: Unexpected token\n\n  [\"\u{FFFD}\", &]\n        ~"
+    );
+  }
+
+  #[test]
+  fn formats_a_range_with_comments_around_a_colon() {
+    let config = ConfigurationBuilder::new().build();
+    let text = "{\n  \"a\" // c\n  : /* b */ 1,\n  \"b\":   2\n}\n";
+    let range = text.find("\"b\"").unwrap()..text.len() - 2;
+    let output = crate::format_text_range(Path::new("/file.json"), text, range, &config)
+      .unwrap()
+      .unwrap();
+    assert_eq!(output, "{\n  \"a\" // c\n  : /* b */ 1,\n  \"b\": 2\n}\n");
   }
 
   fn format(config: &Configuration, text: &str) -> String {

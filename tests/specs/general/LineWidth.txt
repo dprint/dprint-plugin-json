@@ -1,0 +1,165 @@
+~~ lineWidth: 40 ~~
+== should fully break up an array when the elements before a multi-line object don't fit ==
+{"steps": [{"args": "run", "output": "out"}, {"args": "x",
+ "output": "" // c
+}]}
+
+[expect]
+{
+  "steps": [
+    { "args": "run", "output": "out" },
+    {
+      "args": "x",
+      "output": "" // c
+    }
+  ]
+}
+
+== should keep the elements before a multi-line object on the array's line when they fit ==
+[1, 2, 3, {
+  "a": 1}]
+
+[expect]
+[1, 2, 3, {
+  "a": 1
+}]
+
+== should fully break up an array when an object that's too wide isn't its only element ==
+[{"a": 1}, {"b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]
+
+[expect]
+[
+  { "a": 1 },
+  {
+    "b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+]
+
+== should break up an object that's too wide within the line of its array ==
+[{"b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]
+
+[expect]
+[{
+  "b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}]
+
+== should break up an object that's too wide within its array at the start of a line ==
+[[{"b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]]
+
+[expect]
+[
+  [{
+    "b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }]
+]
+
+== should fully break up an array of an object that's too wide after other text on the line ==
+{"x": [{"b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}
+
+[expect]
+{
+  "x": [
+    {
+      "b": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ]
+}
+
+== should break up the object within an array that's too wide with its comma ==
+{"nest": [[{"type": "string", "value": "a"}], [{"type": "string", "value": "b"}]]}
+
+[expect]
+{
+  "nest": [
+    [{
+      "type": "string",
+      "value": "a"
+    }],
+    [{ "type": "string", "value": "b" }]
+  ]
+}
+
+== should keep a lone element that's too wide at the start of the file ==
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+
+[expect]
+["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+
+== should break up the last property's value when it doesn't fit before the space of the close brace ==
+{"x": {"s": 1, "a": ["abcdefghijklmnopqrstuvwxyz1"]}}
+
+[expect]
+{
+  "x": {
+    "s": 1,
+    "a": [
+      "abcdefghijklmnopqrstuvwxyz1"
+    ]
+  }
+}
+
+== should not break up the only property's value when it fits ==
+{"x": {"a": ["abcdefghijklmnopqrstuvwxyz1"]}}
+
+[expect]
+{
+  "x": {
+    "a": ["abcdefghijklmnopqrstuvwxyz1"]
+  }
+}
+
+== should make room for block comments after the comma ==
+{"a": [1, 2, 3], /* a long comment here that goes past */
+"b": 1}
+
+[expect]
+{
+  "a": [
+    1,
+    2,
+    3
+  ], /* a long comment here that goes past */
+  "b": 1
+}
+
+== should not make room for line comments after the comma ==
+{"a": [1, 2, 3], // a long comment here that goes past
+"b": 1}
+
+[expect]
+{
+  "a": [1, 2, 3], // a long comment here that goes past
+  "b": 1
+}
+
+== should break up a single line that's more than twice the line width ==
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
+
+[expect]
+[
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  25
+]
