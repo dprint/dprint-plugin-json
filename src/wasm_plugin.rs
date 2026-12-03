@@ -53,7 +53,9 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
         version
       ),
       update_url: Some("https://plugins.dprint.dev/dprint/dprint-plugin-json/latest.json".to_string()),
-      supports_range_formatting: Some(true),
+      supports_range_formatting: true,
+      // formatting the output again can still change it in rare cases
+      skip_stable_format: false,
     }
   }
 

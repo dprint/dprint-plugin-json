@@ -105,37 +105,6 @@ fn format_bytes_inner(
   format_streaming(&bytes, config, is_jsonc).map_err(|err| FormatError::new(err, &bytes))
 }
 
-#[cfg(feature = "tracing")]
-pub fn trace_file(text: &str, config: &Configuration) -> dprint_core::formatting::TracingResult {
-  use dprint_core::configuration::resolve_new_line_kind;
-  use dprint_core::formatting::Arena;
-  use dprint_core::formatting::PrintOptions;
-  use jsonc_parser::CollectOptions;
-  use jsonc_parser::CommentCollectionStrategy;
-  use jsonc_parser::parse_to_ast;
-
-  let parse_result = parse_to_ast(
-    text,
-    &CollectOptions {
-      comments: CommentCollectionStrategy::Separate,
-      tokens: true,
-    },
-    &Default::default(),
-  )
-  .unwrap();
-  let arena = Arena::new();
-
-  dprint_core::formatting::trace_printing(
-    crate::generation::generate(&arena, &parse_result, text, config, false),
-    PrintOptions {
-      indent_width: config.indent_width,
-      max_width: config.line_width,
-      use_tabs: config.use_tabs,
-      new_line_text: resolve_new_line_kind(text, config.new_line_kind),
-    },
-  )
-}
-
 const BOM: &str = "\u{FEFF}";
 
 pub(crate) fn strip_bom(text: &str) -> &str {

@@ -40,17 +40,6 @@ fn test_specs() {
         result.map_err(|err| err.into())
       })
     },
-    Arc::new(move |_, _file_text, _spec_config| {
-      #[cfg(feature = "tracing")]
-      {
-        let spec_config: ConfigKeyMap = serde_json::from_value(spec_config.clone().into()).unwrap();
-        let config_result = resolve_config(spec_config, &global_config);
-        ensure_no_diagnostics(&config_result.diagnostics);
-        return serde_json::to_string(&trace_file(_file_text, &config_result.config)).unwrap();
-      }
-
-      #[cfg(not(feature = "tracing"))]
-      panic!("\n====\nPlease run with `cargo test --features tracing` to get trace output\n====\n")
-    }),
+    Arc::new(|_, _, _| panic!("tracing isn't supported")),
   )
 }
