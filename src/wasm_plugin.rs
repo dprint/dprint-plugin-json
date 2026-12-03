@@ -15,7 +15,7 @@ use dprint_core::plugins::SyncPluginHandler;
 use super::configuration::Configuration;
 use super::configuration::resolve_config;
 use super::format_range::format_text_range;
-use super::format_text::format_text;
+use super::format_text::format_bytes;
 
 struct JsonPluginHandler;
 
@@ -66,13 +66,14 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
     request: SyncFormatRequest<Configuration>,
     _format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
   ) -> FormatResult {
-    let file_text = String::from_utf8(request.file_bytes)?;
-    match request.range {
-      Some(range) => format_text_range(request.file_path, &file_text, range, request.config),
-      None => format_text(request.file_path, &file_text, request.config),
-    }
-    .map(|maybe_text| maybe_text.map(|t| t.into_bytes()))
-    .map_err(FormatError::new)
+    let result = match (request.range, std::str::from_utf8(&request.file_bytes)) {
+      // range formatting finds the members to replace with a parser that needs text
+      (Some(range), Ok(file_text)) => format_text_range(request.file_path, file_text, range, request.config)
+        .map(|maybe_text| maybe_text.map(|text| text.into_bytes())),
+      // everything else formats the bytes directly, so a file that isn't valid UTF-8 can be formatted
+      _ => format_bytes(request.file_path, &request.file_bytes, request.config),
+    };
+    result.map_err(FormatError::new)
   }
 }
 

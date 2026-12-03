@@ -22,8 +22,8 @@ pub(crate) enum Kind {
   Comma,
   Colon,
   String,
-  Word, // number / true / false / null / bare word key
-  Line, // // comment
+  Word,  // number / true / false / null / bare word key
+  Line,  // // comment
   Block, // /* */ comment
 }
 
@@ -37,7 +37,7 @@ pub(crate) struct Token {
 
 /// A syntax error found by the streaming formatter (it validates as it goes
 /// instead of delegating to a parser). `start`/`end` are byte offsets.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct StreamError {
   pub start: usize,
@@ -45,8 +45,19 @@ pub struct StreamError {
   pub message: &'static str,
 }
 
-fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
+/// Format JSON/JSONC bytes directly, no parser. Validates the grammar itself
+/// and returns `Err` with a byte range + message on a syntax error. Works on
+/// arbitrary bytes — invalid UTF-8 inside strings is preserved.
+pub fn format_streaming(src: &[u8], config: &Configuration, is_jsonc: bool) -> Result<Vec<u8>, StreamError> {
   let mut toks = Vec::new();
+  // validate the tokens before a token that can't be read, so the first error is the one reported
+  let token_error = tokenize(src, &mut toks).err();
+  let closes = validate(&toks, src, token_error)?;
+  Ok(printer::format(src, &toks, &closes, config, is_jsonc))
+}
+
+/// Reads the tokens of the text into `toks`, stopping at one that can't be read.
+fn tokenize(src: &[u8], toks: &mut Vec<Token>) -> Result<(), StreamError> {
   let mut i = 0;
   let mut nl_before = 0u32;
   let n = src.len();
@@ -61,7 +72,11 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
       b'/' => {
         // comment
         if i + 1 >= n || !matches!(src[i + 1], b'/' | b'*') {
-          return Err(StreamError { start: i, end: i + 1, message: "Unexpected token" });
+          return Err(StreamError {
+            start: i,
+            end: i + 1,
+            message: "Unexpected token",
+          });
         }
         match src[i + 1] {
           b'/' => {
@@ -75,14 +90,23 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
             if end > start + 2 && src[end - 1] == b'\r' {
               end -= 1;
             }
-            toks.push(Token { kind: Kind::Line, start, end, nl_before });
+            toks.push(Token {
+              kind: Kind::Line,
+              start,
+              end,
+              nl_before,
+            });
           }
           _ => {
             let start = i;
             i += 2;
             loop {
               if i + 1 >= n {
-                return Err(StreamError { start, end: n, message: "Unterminated comment block" });
+                return Err(StreamError {
+                  start,
+                  end: n,
+                  message: "Unterminated comment block",
+                });
               }
               if src[i] == b'*' && src[i + 1] == b'/' {
                 i += 2;
@@ -90,7 +114,12 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
               }
               i += 1;
             }
-            toks.push(Token { kind: Kind::Block, start, end: i, nl_before });
+            toks.push(Token {
+              kind: Kind::Block,
+              start,
+              end: i,
+              nl_before,
+            });
           }
         }
         nl_before = 0;
@@ -104,7 +133,12 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
           b',' => Kind::Comma,
           _ => Kind::Colon,
         };
-        toks.push(Token { kind, start: i, end: i + 1, nl_before });
+        toks.push(Token {
+          kind,
+          start: i,
+          end: i + 1,
+          nl_before,
+        });
         nl_before = 0;
         i += 1;
       }
@@ -114,7 +148,11 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
         i += 1;
         loop {
           if i >= n {
-            return Err(StreamError { start, end: n, message: "Unterminated string literal" });
+            return Err(StreamError {
+              start,
+              end: n,
+              message: "Unterminated string literal",
+            });
           }
           let c = src[i];
           if c == b'\\' {
@@ -126,7 +164,12 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
             i += 1;
           }
         }
-        toks.push(Token { kind: Kind::String, start, end: i, nl_before });
+        toks.push(Token {
+          kind: Kind::String,
+          start,
+          end: i,
+          nl_before,
+        });
         nl_before = 0;
       }
       _ => {
@@ -139,14 +182,23 @@ fn tokenize(src: &[u8]) -> Result<Vec<Token>, StreamError> {
           i += 1;
         }
         if i == start {
-          return Err(StreamError { start, end: start + 1, message: "Unexpected token" });
+          return Err(StreamError {
+            start,
+            end: start + 1,
+            message: "Unexpected token",
+          });
         }
-        toks.push(Token { kind: Kind::Word, start, end: i, nl_before });
+        toks.push(Token {
+          kind: Kind::Word,
+          start,
+          end: i,
+          nl_before,
+        });
         nl_before = 0;
       }
     }
   }
-  Ok(toks)
+  Ok(())
 }
 
 pub(crate) fn is_comment(k: Kind) -> bool {
@@ -161,51 +213,37 @@ pub(crate) fn is_open(k: Kind) -> bool {
   matches!(k, Kind::ObjOpen | Kind::ArrOpen)
 }
 
+/// The deepest objects and arrays may nest, which is the same limit as jsonc-parser's. It keeps
+/// the recursion in the validator and the printer from overflowing the stack.
+const MAX_NESTING_DEPTH: usize = 512;
+
+/// Validates the token stream as JSON/JSONC grammar in a single pass, so the formatter needs no
+/// separate parser. Word tokens are checked only by their first character, which is enough to
+/// reject garbage (ex. `&` or a zero-width space) while staying lenient about the rest. The
+/// messages are the ones jsonc-parser uses for the same mistakes.
+///
+/// It also records the index of the token that closes each object and array, so the printer can
+/// step over a value without walking its contents.
 struct Validator<'a> {
   toks: &'a [Token],
   src: &'a [u8],
+  /// The error for the token that couldn't be read after the tokens, if any.
+  token_error: Option<StreamError>,
   i: usize,
+  depth: usize,
+  closes: Vec<usize>,
 }
 
 impl Validator<'_> {
-  fn skip_comments(&mut self) {
-    while self.i < self.toks.len() && is_comment(self.toks[self.i].kind) {
-      self.i += 1;
-    }
-  }
-
-  fn eof(&self) -> StreamError {
-    StreamError {
-      start: self.src.len(),
-      end: self.src.len(),
-      message: "Unexpected end of text",
-    }
-  }
-
-  fn first_char(&self, t: &Token) -> Option<char> {
-    std::str::from_utf8(&self.src[t.start..t.end]).ok().and_then(|s| s.chars().next())
-  }
-
-  fn check_word(&self, t: &Token) -> Result<(), StreamError> {
-    let ok = matches!(self.first_char(t), Some(c) if c.is_alphanumeric() || matches!(c, '_' | '$' | '+' | '-' | '.'));
-    if ok {
-      Ok(())
-    } else {
-      let len = self.first_char(t).map(|c| c.len_utf8()).unwrap_or(1);
-      Err(StreamError { start: t.start, end: t.start + len, message: "Unexpected token" })
-    }
-  }
-
-  fn unexpected(&self, t: &Token) -> StreamError {
-    StreamError { start: t.start, end: t.end, message: "Unexpected token" }
-  }
-
-  fn value(&mut self) -> Result<(), StreamError> {
+  fn value(&mut self, in_property: bool) -> Result<(), StreamError> {
     self.skip_comments();
-    if self.i >= self.toks.len() {
-      return Err(self.eof());
-    }
-    let t = self.toks[self.i];
+    let Some(t) = self.toks.get(self.i).copied() else {
+      return Err(if in_property {
+        self.eof("Expected value after colon in object property")
+      } else {
+        self.eof("Unexpected end of text")
+      });
+    };
     match t.kind {
       Kind::String => {
         self.i += 1;
@@ -218,104 +256,181 @@ impl Validator<'_> {
       }
       Kind::ObjOpen => self.object(),
       Kind::ArrOpen => self.array(),
-      _ => Err(self.unexpected(&t)),
+      _ => Err(error_at(&t, unexpected_message(t.kind))),
     }
   }
 
   fn object(&mut self) -> Result<(), StreamError> {
-    self.i += 1; // {
+    let open = self.enter()?;
     loop {
       self.skip_comments();
-      if self.i >= self.toks.len() {
-        return Err(self.eof());
-      }
-      let t = self.toks[self.i];
+      let Some(t) = self.toks.get(self.i).copied() else {
+        return Err(self.unterminated(open, "Unterminated object"));
+      };
       if t.kind == Kind::ObjClose {
-        self.i += 1;
-        return Ok(());
+        break;
       }
       // key
       match t.kind {
         Kind::String => {}
         Kind::Word => self.check_word(&t)?,
-        _ => return Err(self.unexpected(&t)),
+        _ => return Err(error_at(&t, "Unexpected token in object")),
       }
       self.i += 1;
       // colon
       self.skip_comments();
       match self.toks.get(self.i) {
         Some(c) if c.kind == Kind::Colon => self.i += 1,
-        Some(c) => return Err(self.unexpected(c)),
-        None => return Err(self.eof()),
+        Some(c) => {
+          return Err(error_at(
+            c,
+            "Expected colon after the string or word in object property",
+          ));
+        }
+        None => return Err(self.unterminated(open, "Unterminated object")),
       }
-      self.value()?;
+      self.value(true)?;
       // comma, close or the next property when the comma is missing
       self.skip_comments();
       match self.toks.get(self.i) {
         Some(c) if c.kind == Kind::Comma => self.i += 1,
-        Some(c) if c.kind == Kind::ObjClose => {
-          self.i += 1;
-          return Ok(());
-        }
+        Some(c) if c.kind == Kind::ObjClose => break,
         Some(_) => {}
-        None => return Err(self.eof()),
+        None => return Err(self.unterminated(open, "Unterminated object")),
       }
     }
+    self.exit(open);
+    Ok(())
   }
 
   fn array(&mut self) -> Result<(), StreamError> {
-    self.i += 1; // [
+    let open = self.enter()?;
     loop {
       self.skip_comments();
-      if self.i >= self.toks.len() {
-        return Err(self.eof());
+      let Some(t) = self.toks.get(self.i) else {
+        return Err(self.unterminated(open, "Unterminated array"));
+      };
+      if t.kind == Kind::ArrClose {
+        break;
       }
-      if self.toks[self.i].kind == Kind::ArrClose {
-        self.i += 1;
-        return Ok(());
-      }
-      self.value()?;
+      self.value(false)?;
       // comma, close or the next element when the comma is missing
       self.skip_comments();
       match self.toks.get(self.i) {
         Some(c) if c.kind == Kind::Comma => self.i += 1,
-        Some(c) if c.kind == Kind::ArrClose => {
-          self.i += 1;
-          return Ok(());
-        }
+        Some(c) if c.kind == Kind::ArrClose => break,
         Some(_) => {}
-        None => return Err(self.eof()),
+        None => return Err(self.unterminated(open, "Unterminated array")),
+      }
+    }
+    self.exit(open);
+    Ok(())
+  }
+
+  /// Steps into the object or array at the current token, returning the index of its open token.
+  fn enter(&mut self) -> Result<usize, StreamError> {
+    let open = self.i;
+    self.depth += 1;
+    if self.depth > MAX_NESTING_DEPTH {
+      return Err(error_at(&self.toks[open], "Maximum nesting depth exceeded"));
+    }
+    self.i += 1;
+    Ok(open)
+  }
+
+  /// Steps out of the object or array opened at `open`, which closes at the current token.
+  fn exit(&mut self, open: usize) {
+    self.closes[open] = self.i;
+    self.depth -= 1;
+    self.i += 1;
+  }
+
+  fn skip_comments(&mut self) {
+    while self.i < self.toks.len() && is_comment(self.toks[self.i].kind) {
+      self.i += 1;
+    }
+  }
+
+  fn check_word(&self, t: &Token) -> Result<(), StreamError> {
+    let first_char = std::str::from_utf8(&self.src[t.start..t.end])
+      .ok()
+      .and_then(|s| s.chars().next());
+    match first_char {
+      Some(c) if c.is_alphanumeric() || matches!(c, '_' | '$' | '+' | '-' | '.') => Ok(()),
+      _ => {
+        let len = first_char.map(|c| c.len_utf8()).unwrap_or(1);
+        Err(StreamError {
+          start: t.start,
+          end: t.start + len,
+          message: "Unexpected token",
+        })
       }
     }
   }
+
+  /// Running out of tokens, which is the error for the token that couldn't be read when there is
+  /// one, or the text ending too soon otherwise.
+  fn eof(&self, message: &'static str) -> StreamError {
+    self.token_error.clone().unwrap_or(StreamError {
+      start: self.src.len(),
+      end: self.src.len(),
+      message,
+    })
+  }
+
+  /// Running out of tokens inside an object or array, which is reported from its open token on
+  /// when the text ends there.
+  fn unterminated(&self, open: usize, message: &'static str) -> StreamError {
+    self.token_error.clone().unwrap_or(StreamError {
+      start: self.toks[open].start,
+      end: self.src.len(),
+      message,
+    })
+  }
 }
 
-fn validate(toks: &[Token], src: &[u8]) -> Result<(), StreamError> {
-  let mut v = Validator { toks, src, i: 0 };
-  v.skip_comments();
-  if v.i >= toks.len() {
-    return Ok(()); // empty file or comments only
+fn error_at(t: &Token, message: &'static str) -> StreamError {
+  StreamError {
+    start: t.start,
+    end: t.end,
+    message,
   }
-  v.value()?;
+}
+
+fn unexpected_message(kind: Kind) -> &'static str {
+  match kind {
+    Kind::ObjClose => "Unexpected close brace",
+    Kind::ArrClose => "Unexpected close bracket",
+    Kind::Colon => "Unexpected colon",
+    Kind::Comma => "Unexpected comma",
+    _ => "Unexpected token",
+  }
+}
+
+/// Validates the tokens, returning the index of the token that closes each object and array
+/// (indexed by the open token's index). `token_error` is the error for a token after them that
+/// couldn't be read, which is returned unless there's an error before it.
+fn validate(toks: &[Token], src: &[u8], token_error: Option<StreamError>) -> Result<Vec<usize>, StreamError> {
+  let mut v = Validator {
+    toks,
+    src,
+    token_error,
+    i: 0,
+    depth: 0,
+    closes: vec![0; toks.len()],
+  };
   v.skip_comments();
   if v.i < toks.len() {
-    let t = &toks[v.i];
-    return Err(StreamError {
-      start: t.start,
-      end: t.end,
-      message: "Text cannot contain more than one JSON value",
-    });
+    v.value(false)?;
+    v.skip_comments();
+    if let Some(t) = toks.get(v.i) {
+      return Err(error_at(t, "Text cannot contain more than one JSON value"));
+    }
   }
-  Ok(())
-}
-
-/// Format JSON/JSONC bytes directly, no parser. Validates the grammar itself
-/// and returns `Err` with a byte range + message on a syntax error. Works on
-/// arbitrary bytes — invalid UTF-8 inside strings is preserved.
-pub fn format_streaming(src: &[u8], config: &Configuration, is_jsonc: bool) -> Result<Vec<u8>, StreamError> {
-  let toks = tokenize(src)?;
-  validate(&toks, src)?;
-  Ok(printer::format(src, &toks, config, is_jsonc))
+  match v.token_error {
+    Some(err) => Err(err),
+    None => Ok(v.closes),
+  }
 }
 
 #[cfg(test)]

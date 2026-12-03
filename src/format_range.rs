@@ -61,11 +61,6 @@ pub fn format_text_range(
   };
 
   let formatted = format_text_inner(path, body, config, Some(&sections_to_reorder(&levels, &range)))?;
-  let formatted_parse_result = parse(&formatted).expect("formatted text should parse");
-  let formatted_root = formatted_parse_result
-    .value
-    .as_ref()
-    .expect("formatted text should have a value");
   let commas = parse_result
     .tokens
     .iter()
@@ -73,7 +68,11 @@ pub fn format_text_range(
     .filter(|token| matches!(token.token, Token::Comma))
     .map(|token| token.range.start)
     .collect::<Vec<_>>();
-  let result = match find_replacement(&levels, body, &commas, formatted_root, &formatted) {
+  // the formatted text should always parse, but format the whole file rather than panic if it doesn't
+  let formatted_parse_result = parse(&formatted);
+  let formatted_root = formatted_parse_result.as_ref().and_then(|result| result.value.as_ref());
+  let replacement = formatted_root.and_then(|root| find_replacement(&levels, body, &commas, root, &formatted));
+  let result = match replacement {
     Some(replacement) => format!(
       "{}{}{}",
       &text[..bom_len + replacement.original.start],
