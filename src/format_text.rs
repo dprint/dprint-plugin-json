@@ -59,7 +59,11 @@ pub fn format_text(
   memory: &FormatMemory,
 ) -> Result<Option<String>, FormatError> {
   let result = format_text_inner(path, text, config, None, memory)?;
-  if result == text { Ok(None) } else { Ok(Some(result)) }
+  if is_same(result.as_bytes(), text.as_bytes()) {
+    Ok(None)
+  } else {
+    Ok(Some(result))
+  }
 }
 
 /// Formats the bytes of a file, which don't need to be valid UTF-8, returning `None` when they're
@@ -74,7 +78,11 @@ pub fn format_bytes(
   memory: &FormatMemory,
 ) -> Result<Option<Vec<u8>>, FormatError> {
   let result = format_bytes_inner(path, bytes, config, None, memory)?;
-  if result == bytes { Ok(None) } else { Ok(Some(result)) }
+  if is_same(&result, bytes) {
+    Ok(None)
+  } else {
+    Ok(Some(result))
+  }
 }
 
 /// Formats a file, only applying the `package.json` conventions to the sections that are the
@@ -120,6 +128,35 @@ fn format_bytes_inner(
   // only used for jsonc trailing commas, so avoid matching the path otherwise
   let is_jsonc = config.trailing_commas == TrailingCommaKind::Jsonc && is_jsonc_file(path, config);
   format_streaming(&bytes, config, is_jsonc, memory).map_err(|err| FormatError::new(err, &bytes))
+}
+
+/// Whether the formatted text is the same as the text, which it usually is since most files are
+/// already formatted (and dprint formats its output again to check it's stable).
+fn is_same(formatted: &[u8], text: &[u8]) -> bool {
+  if cfg!(target_arch = "wasm32") {
+    // comparing slices calls `memcmp`, which compares a byte at a time in wasm
+    is_same_by_chunks(formatted, text)
+  } else {
+    formatted == text
+  }
+}
+
+/// Whether the bytes are the same, comparing them 16 at a time, since arrays of a known size are
+/// compared many bytes at a time.
+fn is_same_by_chunks(a: &[u8], b: &[u8]) -> bool {
+  if a.len() != b.len() {
+    return false;
+  }
+  let mut a_chunks = a.chunks_exact(16);
+  let mut b_chunks = b.chunks_exact(16);
+  for (a_chunk, b_chunk) in (&mut a_chunks).zip(&mut b_chunks) {
+    let a_chunk: &[u8; 16] = a_chunk.try_into().unwrap();
+    let b_chunk: &[u8; 16] = b_chunk.try_into().unwrap();
+    if a_chunk != b_chunk {
+      return false;
+    }
+  }
+  a_chunks.remainder() == b_chunks.remainder()
 }
 
 const BOM: &str = "\u{FEFF}";
@@ -416,6 +453,22 @@ mod tests {
       err.to_string(),
       "Line 1, column 7: Unexpected token\n\n  [\"\u{FFFD}\", &]\n        ~"
     );
+  }
+
+  #[test]
+  fn compares_by_chunks_like_comparing_slices() {
+    let text = (0..100u8).collect::<Vec<_>>();
+    for len in 0..text.len() {
+      let a = &text[..len];
+      assert!(is_same_by_chunks(a, a));
+      assert!(!is_same_by_chunks(a, &text[..len + 1]));
+      // a difference at every position, so it's in a chunk and in the remainder
+      for at in 0..len {
+        let mut b = a.to_vec();
+        b[at] ^= 1;
+        assert!(!is_same_by_chunks(a, &b), "{len} {at}");
+      }
+    }
   }
 
   #[test]
