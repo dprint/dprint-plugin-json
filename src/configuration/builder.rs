@@ -203,7 +203,7 @@ mod tests {
     let mut config_builder = ConfigurationBuilder::new();
     let config = config_builder.global_config(global_config).build();
     assert_eq!(config.line_width, 90);
-    assert_eq!(config.new_line_kind == NewLineKind::CarriageReturnLineFeed, true);
+    assert_eq!(config.new_line_kind, NewLineKind::CarriageReturnLineFeed);
   }
 
   #[test]
@@ -212,7 +212,7 @@ mod tests {
     let mut config_builder = ConfigurationBuilder::new();
     let config = config_builder.global_config(global_config).build();
     assert_eq!(config.indent_width, 2); // this is different
-    assert_eq!(config.new_line_kind == NewLineKind::LineFeed, true);
+    assert_eq!(config.new_line_kind, NewLineKind::LineFeed);
   }
 
   #[test]
@@ -221,21 +221,21 @@ mod tests {
     let config = config_builder.deno().build();
     assert_eq!(config.indent_width, 2);
     assert_eq!(config.line_width, 80);
-    assert_eq!(config.new_line_kind == NewLineKind::LineFeed, true);
-    assert_eq!(config.use_tabs, false);
-    assert_eq!(config.comment_line_force_space_after_slashes, false);
+    assert_eq!(config.new_line_kind, NewLineKind::LineFeed);
+    assert!(!config.use_tabs);
+    assert!(!config.comment_line_force_space_after_slashes);
     assert_eq!(config.ignore_node_comment_text, "deno-fmt-ignore");
-    assert_eq!(config.array_prefer_single_line, false);
-    assert_eq!(config.object_prefer_single_line, false);
+    assert!(!config.array_prefer_single_line);
+    assert!(!config.object_prefer_single_line);
     // the preset leaves the package.json conventions on, so `deno fmt` applies them
-    assert_eq!(config.package_json_apply_conventions, true);
+    assert!(config.package_json_apply_conventions);
   }
 
   #[test]
   fn support_prefer_single_line_config() {
     let mut config_builder = ConfigurationBuilder::new();
     let config = config_builder.prefer_single_line(true).build();
-    assert_eq!(config.array_prefer_single_line, true);
-    assert_eq!(config.object_prefer_single_line, true);
+    assert!(config.array_prefer_single_line);
+    assert!(config.object_prefer_single_line);
   }
 }
