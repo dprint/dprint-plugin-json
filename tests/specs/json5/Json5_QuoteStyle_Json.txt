@@ -1,0 +1,6 @@
+~~ json5.quoteStyle: alwaysSingle ~~
+== should not change the quotes in a JSON file ==
+["a", 'b']
+
+[expect]
+["a", "b"]

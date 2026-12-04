@@ -19,6 +19,7 @@ use super::is_open;
 use crate::configuration::Configuration;
 use crate::configuration::EofNewLineKind;
 use crate::configuration::QuotePropsKind;
+use crate::configuration::QuoteStyle;
 use crate::configuration::TrailingCommaKind;
 
 /// Formats the (already validated) token stream.
@@ -137,6 +138,7 @@ struct Printer<'a> {
   is_jsonc: bool,
   is_json5: bool,
   quote_props: QuotePropsKind,
+  quote_style: QuoteStyle,
   any_comments: bool,
   force_space_after_slashes: bool,
   ignore_text: &'a str,
@@ -166,6 +168,7 @@ impl<'a> Printer<'a> {
       is_jsonc: options.is_jsonc,
       is_json5: options.is_json5,
       quote_props: config.json5_quote_props,
+      quote_style: config.json5_quote_style,
       any_comments: toks.iter().any(|t| is_comment(t.kind)),
       force_space_after_slashes: config.comment_line_force_space_after_slashes,
       ignore_text: &config.ignore_node_comment_text,
@@ -1168,7 +1171,7 @@ impl<'a> Printer<'a> {
   fn render_string(&self, t: &Token, buf: &mut Vec<u8>) {
     let raw = &self.src[t.start()..t.end()];
     if self.is_json5 {
-      buf.extend_from_slice(raw);
+      self.render_json5_string(raw, buf);
       return;
     }
     let is_single_quoted = raw[0] == b'\'';
@@ -1220,8 +1223,8 @@ impl<'a> Printer<'a> {
   fn plain_ascii_string(&self, t: &Token) -> Option<&'a [u8]> {
     debug_assert_eq!(t.kind, Kind::String);
     let raw = &self.src[t.start()..t.end()];
-    if self.is_json5 && raw[0] == b'\'' {
-      // kept in its single quotes
+    if self.is_json5 && (raw[0] == b'\'' || self.quote_style != QuoteStyle::Preserve) {
+      // kept in its single quotes, or its quotes might change
       return None;
     }
     let is_single_quoted = u8::from(raw[0] == b'\'');
@@ -1240,7 +1243,7 @@ impl<'a> Printer<'a> {
   fn string_width(&self, t: &Token) -> usize {
     let raw = &self.src[t.start()..t.end()];
     if self.is_json5 {
-      return char_width(raw);
+      return self.json5_string_width(raw);
     }
     let is_single_quoted = raw[0] == b'\'';
     let inner = &raw[1..raw.len() - 1];
@@ -1300,6 +1303,82 @@ impl<'a> Printer<'a> {
     width + char_width(&inner[run_start..])
   }
 
+  /// Writes a JSON5 string in the quotes of the `json5.quoteStyle` setting. Only the escapes of
+  /// the quotes change, and the rest is kept as written.
+  fn render_json5_string(&self, raw: &[u8], buf: &mut Vec<u8>) {
+    let from = raw[0];
+    let to = self.json5_quote(raw);
+    if from == to {
+      buf.extend_from_slice(raw);
+      return;
+    }
+    let inner = &raw[1..raw.len() - 1];
+    buf.push(to);
+    let mut k = 0;
+    while k < inner.len() {
+      let c = inner[k];
+      k += 1;
+      if c == b'\\' && k < inner.len() {
+        // the old quotes don't need escapes anymore
+        if inner[k] != from {
+          buf.push(b'\\');
+        }
+        buf.push(inner[k]);
+        k += 1;
+      } else {
+        if c == to {
+          buf.push(b'\\');
+        }
+        buf.push(c);
+      }
+    }
+    buf.push(to);
+  }
+
+  /// The width of the JSON5 string `raw` once it's rendered by `render_json5_string`.
+  fn json5_string_width(&self, raw: &[u8]) -> usize {
+    let from = raw[0];
+    let to = self.json5_quote(raw);
+    if from == to {
+      return char_width(raw);
+    }
+    let counts = QuoteCounts::of(&raw[1..raw.len() - 1]);
+    let (removed, added) = if to == b'"' {
+      (counts.escaped_single, counts.bare_double)
+    } else {
+      (counts.escaped_double, counts.bare_single)
+    };
+    char_width(raw) - removed + added
+  }
+
+  /// The quote that the JSON5 string `raw` gets.
+  fn json5_quote(&self, raw: &[u8]) -> u8 {
+    let prefer = match self.quote_style {
+      QuoteStyle::Preserve => return raw[0],
+      QuoteStyle::AlwaysDouble => return b'"',
+      QuoteStyle::AlwaysSingle => return b'\'',
+      QuoteStyle::PreferDouble => b'"',
+      QuoteStyle::PreferSingle => b'\'',
+    };
+    let counts = QuoteCounts::of(&raw[1..raw.len() - 1]);
+    let doubles = counts.escaped_double + counts.bare_double;
+    let singles = counts.escaped_single + counts.bare_single;
+    // the other quote when it needs fewer escapes
+    match prefer {
+      b'"' if doubles > singles => b'\'',
+      b'\'' if singles > doubles => b'"',
+      _ => prefer,
+    }
+  }
+
+  /// The quote that a property name without quotes gets when it's quoted in JSON5.
+  fn json5_name_quote(&self) -> u8 {
+    match self.quote_style {
+      QuoteStyle::AlwaysSingle | QuoteStyle::PreferSingle => b'\'',
+      QuoteStyle::Preserve | QuoteStyle::AlwaysDouble | QuoteStyle::PreferDouble => b'"',
+    }
+  }
+
   /// The width of the key at `t` once it's rendered by `render_key`.
   fn key_width(&self, t: &Token, quotes: NameQuotes) -> usize {
     if quotes == NameQuotes::AsNeeded
@@ -1336,9 +1415,10 @@ impl<'a> Printer<'a> {
     } else if quotes == NameQuotes::AsWritten {
       buf.extend_from_slice(&self.src[t.start()..t.end()]);
     } else {
-      buf.push(b'"');
+      let quote = if self.is_json5 { self.json5_name_quote() } else { b'"' };
+      buf.push(quote);
       buf.extend_from_slice(&self.src[t.start()..t.end()]);
-      buf.push(b'"');
+      buf.push(quote);
     }
   }
 
@@ -1554,6 +1634,39 @@ fn char_width(bytes: &[u8]) -> usize {
   }
 }
 
+/// How many of each quote are in the text of a string, escaped or not.
+#[derive(Default)]
+struct QuoteCounts {
+  escaped_single: usize,
+  escaped_double: usize,
+  bare_single: usize,
+  bare_double: usize,
+}
+
+impl QuoteCounts {
+  fn of(inner: &[u8]) -> Self {
+    let mut counts = QuoteCounts::default();
+    let mut k = 0;
+    while k < inner.len() {
+      let c = inner[k];
+      k += 1;
+      if c == b'\\' && k < inner.len() {
+        match inner[k] {
+          b'\'' => counts.escaped_single += 1,
+          b'"' => counts.escaped_double += 1,
+          _ => {}
+        }
+        k += 1;
+      } else if c == b'\'' {
+        counts.bare_single += 1;
+      } else if c == b'"' {
+        counts.bare_double += 1;
+      }
+    }
+    counts
+  }
+}
+
 /// Whether `name` can be a property name without quotes. Only ASCII names are, though JSON5 also
 /// allows Unicode letters, as some JSON5 parsers don't.
 fn is_identifier_name(name: &[u8]) -> bool {
@@ -1659,23 +1772,41 @@ mod tests {
       b"\"\xe6\x97\xa5\xe6\x9c\xac\\\xe8\xaa\x9e\n\"",
       b"\"\xed\xa0\xb4\x01\xff\"",
       b"\"trailing\\\\\"",
+      b"'it\\'s'",
+      b"\"it's \\\"a\\\" 'b'\"",
+      b"'\\\"a\\\" \"b\" \\'c\\''",
     ];
-    let config = ConfigurationBuilder::new().build();
+    // JSON, then JSON5 with each quote style
+    let json = (QuoteStyle::Preserve, FormatStreamingOptions::default());
+    let json5 = FormatStreamingOptions {
+      is_jsonc: true,
+      is_json5: true,
+    };
+    let quote_styles = [
+      QuoteStyle::Preserve,
+      QuoteStyle::AlwaysDouble,
+      QuoteStyle::AlwaysSingle,
+      QuoteStyle::PreferDouble,
+      QuoteStyle::PreferSingle,
+    ];
     let memory = FormatMemory::new();
     let arena = memory.arena_pool.create_arena();
-    for &string in strings {
-      let mut toks = BumpVec::new_in(arena.bump());
-      tokenize(string, &mut toks).unwrap();
-      assert_eq!(toks.len(), 1, "{}", String::from_utf8_lossy(string));
-      let printer = Printer::new(string, &toks, &config, FormatStreamingOptions::default());
-      let mut rendered = Vec::new();
-      printer.render_string(&toks[0], &mut rendered);
-      assert_eq!(
-        printer.string_width(&toks[0]),
-        char_width(&rendered),
-        "{}",
-        String::from_utf8_lossy(string)
-      );
+    for (quote_style, options) in std::iter::once(json).chain(quote_styles.map(|style| (style, json5))) {
+      let config = ConfigurationBuilder::new().json5_quote_style(quote_style).build();
+      for &string in strings {
+        let mut toks = BumpVec::new_in(arena.bump());
+        tokenize(string, &mut toks).unwrap();
+        assert_eq!(toks.len(), 1, "{}", String::from_utf8_lossy(string));
+        let printer = Printer::new(string, &toks, &config, options);
+        let mut rendered = Vec::new();
+        printer.render_string(&toks[0], &mut rendered);
+        assert_eq!(
+          printer.string_width(&toks[0]),
+          char_width(&rendered),
+          "{} with {quote_style:?} in {options:?}",
+          String::from_utf8_lossy(string)
+        );
+      }
     }
   }
 }

@@ -1,0 +1,7 @@
+-- /file.json5 --
+~~ json5.quoteStyle: preferSingle ~~
+== should prefer single quotes unless double quotes need fewer escapes ==
+["a", "it's", 'say "hi"', "\"a\" 'b'"]
+
+[expect]
+['a', "it's", 'say "hi"', '"a" \'b\'']

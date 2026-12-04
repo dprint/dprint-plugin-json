@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::types::EofNewLineKind;
 use super::types::QuotePropsKind;
+use super::types::QuoteStyle;
 use super::types::TrailingCommaKind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,4 +32,6 @@ pub struct Configuration {
   pub json_trailing_comma_files: Vec<String>,
   #[serde(rename = "json5.quoteProps")]
   pub json5_quote_props: QuotePropsKind,
+  #[serde(rename = "json5.quoteStyle")]
+  pub json5_quote_style: QuoteStyle,
 }

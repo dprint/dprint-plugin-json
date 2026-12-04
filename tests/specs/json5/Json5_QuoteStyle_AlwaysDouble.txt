@@ -1,0 +1,13 @@
+-- /file.json5 --
+~~ json5.quoteStyle: alwaysDouble ~~
+== should use double quotes ==
+['a', "b", 'it\'s', 'say "hi"', 'a\nb', '\x41']
+
+[expect]
+["a", "b", "it's", "say \"hi\"", "a\nb", "\x41"]
+
+== should use double quotes for property names ==
+{'a': 1, "b": 2, c: 3}
+
+[expect]
+{ "a": 1, "b": 2, c: 3 }

@@ -1,0 +1,22 @@
+-- /file.json5 --
+~~ json5.quoteStyle: alwaysSingle, json5.quoteProps: consistent ~~
+== should use single quotes ==
+["a", 'b', "it's", "say \"hi\"", "it\'s"]
+
+[expect]
+['a', 'b', 'it\'s', 'say "hi"', 'it\'s']
+
+== should use single quotes for the names it quotes ==
+{a: 1, "b-c": 2}
+
+[expect]
+{ 'a': 1, 'b-c': 2 }
+
+== should break a line that gets too long from the new escapes ==
+["x", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaait's"]
+
+[expect]
+[
+  'x',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaait\'s'
+]
