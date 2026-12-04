@@ -3,6 +3,7 @@ use dprint_core::configuration::GlobalConfiguration;
 use dprint_core::generate_plugin_code;
 use dprint_core::plugins::CheckConfigUpdatesMessage;
 use dprint_core::plugins::ConfigChange;
+use dprint_core::plugins::FileEncoding;
 use dprint_core::plugins::FileMatchingInfo;
 use dprint_core::plugins::FormatError;
 use dprint_core::plugins::FormatResult;
@@ -11,12 +12,18 @@ use dprint_core::plugins::PluginResolveConfigurationResult;
 use dprint_core::plugins::SyncFormatRequest;
 use dprint_core::plugins::SyncHostFormatRequest;
 use dprint_core::plugins::SyncPluginHandler;
+use dprint_core::plugins::decode_file_bytes;
 
 use super::configuration::Configuration;
 use super::configuration::resolve_config;
 use super::format_memory::FormatMemory;
 use super::format_range::format_text_range;
 use super::format_text::format_bytes;
+use super::format_text::format_text;
+
+const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+const UTF16_LE_BOM: [u8; 2] = [0xFF, 0xFE];
+const UTF16_BE_BOM: [u8; 2] = [0xFE, 0xFF];
 
 #[derive(Default)]
 struct JsonPluginHandler {
@@ -73,17 +80,52 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
     request: SyncFormatRequest<Configuration>,
     _format_with_host: impl FnMut(SyncHostFormatRequest) -> FormatResult,
   ) -> FormatResult {
+    if request.file_bytes.starts_with(&UTF16_LE_BOM) || request.file_bytes.starts_with(&UTF16_BE_BOM) {
+      let (text, encoding) = decode_file_bytes(request.file_bytes)?;
+      let result = match request.range {
+        Some(range) => {
+          let range = encoding.text_range(&text, range);
+          format_text_range(request.file_path, &text, range, request.config, &self.memory)
+        }
+        None => format_text(request.file_path, &text, request.config, &self.memory),
+      };
+      return Ok(result.map_err(FormatError::new)?.map(|text| encoding.encode(text)));
+    }
+
+    // UTF-8 isn't decoded so that a file with bytes that aren't valid UTF-8 (ex. in a string) can
+    // still be formatted, and a byte order mark is put back on the formatted bytes
+    let (bom, bytes) = match request.file_bytes.strip_prefix(&UTF8_BOM) {
+      Some(bytes) => (&UTF8_BOM[..], bytes),
+      None => (&[][..], &request.file_bytes[..]),
+    };
     let result = match request.range {
       // range formatting finds the members to replace with a parser that needs text, so a file
       // that isn't valid UTF-8 is left as it is rather than formatting more than the range
-      Some(range) => match std::str::from_utf8(&request.file_bytes) {
-        Ok(file_text) => format_text_range(request.file_path, file_text, range, request.config, &self.memory)
-          .map(|maybe_text| maybe_text.map(|text| text.into_bytes())),
+      Some(range) => match std::str::from_utf8(bytes) {
+        Ok(file_text) => {
+          let encoding = if bom.is_empty() {
+            FileEncoding::Utf8
+          } else {
+            FileEncoding::Utf8Bom
+          };
+          let range = encoding.text_range(file_text, range);
+          format_text_range(request.file_path, file_text, range, request.config, &self.memory)
+            .map(|maybe_text| maybe_text.map(|text| text.into_bytes()))
+        }
         Err(_) => Ok(None),
       },
       // the bytes are formatted directly, so a file that isn't valid UTF-8 can be formatted
-      None => format_bytes(request.file_path, &request.file_bytes, request.config, &self.memory),
+      None => format_bytes(request.file_path, bytes, request.config, &self.memory),
     };
+    let result = result.map(|maybe_bytes| {
+      maybe_bytes.map(|formatted| {
+        if bom.is_empty() {
+          formatted
+        } else {
+          [bom, &formatted].concat()
+        }
+      })
+    });
     result.map_err(FormatError::new)
   }
 }
