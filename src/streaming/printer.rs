@@ -578,7 +578,10 @@ impl<'a> Printer<'a> {
 
   fn emit_object_property(&mut self, key_idx: usize, value_idx: usize, level: usize, trailing: usize) {
     let key = &self.toks[key_idx];
-    match (key.kind == Kind::String).then(|| self.plain_ascii_string(key)).flatten() {
+    match (key.kind == Kind::String)
+      .then(|| self.plain_ascii_string(key))
+      .flatten()
+    {
       Some(text) => {
         self.emit_ascii(b"\"");
         self.emit_ascii(text);
