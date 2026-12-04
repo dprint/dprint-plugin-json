@@ -19,9 +19,18 @@ use crate::configuration::Configuration;
 use crate::configuration::EofNewLineKind;
 use crate::configuration::TrailingCommaKind;
 
+/// What the printer needs to know about the file beyond its configuration.
+#[derive(Clone, Copy, Default)]
+pub(super) struct PrinterOptions {
+  /// Whether the `"jsonc"` trailing commas setting adds trailing commas.
+  pub is_jsonc: bool,
+  /// Whether property names and strings are kept as written, as JSON5 allows more ways to write them.
+  pub is_json5: bool,
+}
+
 /// Formats the (already validated) token stream.
-pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, is_jsonc: bool, is_json5: bool) -> Vec<u8> {
-  let mut p = Printer::new(src, toks, config, is_jsonc, is_json5);
+pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, options: PrinterOptions) -> Vec<u8> {
+  let mut p = Printer::new(src, toks, config, options);
   p.emit_root();
   p.out
 }
@@ -119,7 +128,6 @@ struct Printer<'a> {
   indent_width: usize,
   use_tabs: bool,
   is_jsonc: bool,
-  /// Whether property names and strings are kept as written, as JSON5 allows more ways to write them.
   is_json5: bool,
   any_comments: bool,
   force_space_after_slashes: bool,
@@ -133,7 +141,7 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, is_jsonc: bool, is_json5: bool) -> Self {
+  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, options: PrinterOptions) -> Self {
     Printer {
       src,
       toks,
@@ -147,8 +155,8 @@ impl<'a> Printer<'a> {
       line_width: config.line_width as usize,
       indent_width: config.indent_width as usize,
       use_tabs: config.use_tabs,
-      is_jsonc,
-      is_json5,
+      is_jsonc: options.is_jsonc,
+      is_json5: options.is_json5,
       any_comments: toks.iter().any(|t| is_comment(t.kind)),
       force_space_after_slashes: config.comment_line_force_space_after_slashes,
       ignore_text: &config.ignore_node_comment_text,
@@ -1584,7 +1592,7 @@ mod tests {
       let mut toks = BumpVec::new_in(arena.bump());
       tokenize(string, &mut toks).unwrap();
       assert_eq!(toks.len(), 1, "{}", String::from_utf8_lossy(string));
-      let printer = Printer::new(string, &toks, &config, false, false);
+      let printer = Printer::new(string, &toks, &config, PrinterOptions::default());
       let mut rendered = Vec::new();
       printer.render_string(&toks[0], &mut rendered);
       assert_eq!(

@@ -116,7 +116,12 @@ pub fn format_streaming(
   // validate the tokens before a token that can't be read, so the first error is the one reported
   let token_error = tokenize(src, &mut toks).err();
   validate(&mut toks, src, token_error)?;
-  Ok(printer::format(src, &toks, config, is_jsonc, is_json5))
+  Ok(printer::format(
+    src,
+    &toks,
+    config,
+    printer::PrinterOptions { is_jsonc, is_json5 },
+  ))
 }
 
 /// About the most tokens the text has. A string or word is followed by punctuation or is the last
