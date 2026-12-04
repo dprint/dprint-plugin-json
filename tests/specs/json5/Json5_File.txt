@@ -1,0 +1,41 @@
+-- /file.json5 --
+== should keep property names and strings as written ==
+{a: 1, 'b': 'c', "d": "e", $f_g: 'it\'s', h: "say \"hi\""}
+
+[expect]
+{ a: 1, 'b': 'c', "d": "e", $f_g: 'it\'s', h: "say \"hi\"" }
+
+== should keep numbers as written ==
+{a: .5, b: +5, c: 5., d: Infinity, e: -Infinity, f: NaN, g: 0xFF, h: 5.e3}
+
+[expect]
+{ a: .5, b: +5, c: 5., d: Infinity, e: -Infinity, f: NaN, g: 0xFF, h: 5.e3 }
+
+== should keep string escapes ==
+["\x41\v\0", 'aA']
+
+[expect]
+["\x41\v\0", 'aA']
+
+== should measure property names and strings as written ==
+{ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }
+
+[expect]
+{ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }
+
+== should format an object on multiple lines ==
+{
+  // the name
+  name: 'dprint',
+  version: '1.0.0',
+  keywords: ['formatter',
+  'json5'],
+}
+
+[expect]
+{
+  // the name
+  name: 'dprint',
+  version: '1.0.0',
+  keywords: ['formatter', 'json5'],
+}
