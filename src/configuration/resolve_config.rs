@@ -2,6 +2,7 @@ use super::Configuration;
 use super::builder::ConfigurationBuilder;
 use super::types::EofNewLineKind;
 use super::types::QuotePropsKind;
+use super::types::QuoteStyle;
 use super::types::TrailingCommaKind;
 use crate::glob;
 use dprint_core::configuration::*;
@@ -112,6 +113,7 @@ pub fn resolve_config(
       QuotePropsKind::Preserve,
       &mut diagnostics,
     ),
+    json5_quote_style: get_value(&mut config, "json5.quoteStyle", QuoteStyle::Preserve, &mut diagnostics),
   };
 
   diagnostics.extend(get_unknown_property_diagnostics(config));

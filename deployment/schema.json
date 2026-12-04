@@ -57,7 +57,8 @@
     "title": "JSON5",
     "description": "How `.json5` files are written, beyond the JSON syntax.",
     "properties": [
-      "json5.quoteProps"
+      "json5.quoteProps",
+      "json5.quoteStyle"
     ]
   }],
   "definitions": {
@@ -244,6 +245,37 @@
           "  \"name\": \"inventory-service\",",
           "  'port': 8080,",
           "  headers: { \"content-type\": \"application/json\", accept: \"*/*\" }",
+          "}"
+        ]
+      }
+    },
+    "json5.quoteStyle": {
+      "description": "The quotes of strings, and of property names in quotes, in `.json5` files. Only the escapes of the quotes change. Strings in other files are always in double quotes.",
+      "type": "string",
+      "default": "preserve",
+      "oneOf": [{
+        "const": "preserve",
+        "description": "Keeps the quotes as written."
+      }, {
+        "const": "alwaysDouble",
+        "description": "Always uses double quotes."
+      }, {
+        "const": "alwaysSingle",
+        "description": "Always uses single quotes."
+      }, {
+        "const": "preferDouble",
+        "description": "Prefers double quotes, except where single quotes need fewer escapes."
+      }, {
+        "const": "preferSingle",
+        "description": "Prefers single quotes, except where double quotes need fewer escapes."
+      }],
+      "x-example": {
+        "extension": "json5",
+        "input": [
+          "{",
+          "  name: 'inventory-service',",
+          "  \"description\": \"The service's API\",",
+          "  greeting: 'Say \"hi\"'",
           "}"
         ]
       }

@@ -53,6 +53,31 @@ generate_str_to_from![
   [Consistent, "consistent"]
 ];
 
+/// The quotes of strings in JSON5 files.
+#[derive(Debug, Clone, PartialEq, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuoteStyle {
+  /// Keep the quotes as written. (Default)
+  Preserve,
+  /// Always use double quotes.
+  AlwaysDouble,
+  /// Always use single quotes.
+  AlwaysSingle,
+  /// Prefer double quotes, except where single quotes need fewer escapes.
+  PreferDouble,
+  /// Prefer single quotes, except where double quotes need fewer escapes.
+  PreferSingle,
+}
+
+generate_str_to_from![
+  QuoteStyle,
+  [Preserve, "preserve"],
+  [AlwaysDouble, "alwaysDouble"],
+  [AlwaysSingle, "alwaysSingle"],
+  [PreferDouble, "preferDouble"],
+  [PreferSingle, "preferSingle"]
+];
+
 generate_str_to_from![
   EofNewLineKind,
   [Always, "always"],

@@ -147,6 +147,13 @@ impl ConfigurationBuilder {
     self.insert("json5.quoteProps", value.to_string().into())
   }
 
+  /// The quotes of strings, and of property names in quotes, in JSON5 files.
+  ///
+  /// Default: `QuoteStyle::Preserve`
+  pub fn json5_quote_style(&mut self, value: QuoteStyle) -> &mut Self {
+    self.insert("json5.quoteStyle", value.to_string().into())
+  }
+
   /// Sets the configuration to what is used in Deno.
   pub fn deno(&mut self) -> &mut Self {
     self
@@ -193,10 +200,11 @@ mod tests {
       .trailing_commas(TrailingCommaKind::Always)
       .json_trailing_comma_files(vec!["tsconfig.json".to_string(), ".vscode/settings.json".to_string()])
       .json5_quote_props(QuotePropsKind::Consistent)
+      .json5_quote_style(QuoteStyle::PreferSingle)
       .ignore_node_comment_text("deno-fmt-ignore");
 
     let inner_config = config.get_inner_config();
-    assert_eq!(inner_config.len(), 15);
+    assert_eq!(inner_config.len(), 16);
     let diagnostics = resolve_config(inner_config, &GlobalConfiguration::default()).diagnostics;
     assert_eq!(diagnostics.len(), 0);
   }
