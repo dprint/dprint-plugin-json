@@ -1223,7 +1223,8 @@ impl<'a> Printer<'a> {
   fn plain_ascii_string(&self, t: &Token) -> Option<&'a [u8]> {
     debug_assert_eq!(t.kind, Kind::String);
     let raw = &self.src[t.start()..t.end()];
-    if self.is_json5 && (raw[0] == b'\'' || self.quote_style != QuoteStyle::Preserve) {
+    let keeps_double_quotes = matches!(self.quote_style, QuoteStyle::Preserve | QuoteStyle::AlwaysDouble);
+    if self.is_json5 && (raw[0] == b'\'' || !keeps_double_quotes) {
       // kept in its single quotes, or its quotes might change
       return None;
     }
@@ -1306,12 +1307,11 @@ impl<'a> Printer<'a> {
   /// Writes a JSON5 string in the quotes of the `json5.quoteStyle` setting. Only the escapes of
   /// the quotes change, and the rest is kept as written.
   fn render_json5_string(&self, raw: &[u8], buf: &mut Vec<u8>) {
-    let from = raw[0];
-    let to = self.json5_quote(raw);
-    if from == to {
+    let Some((to, _)) = self.json5_quote_change(raw) else {
       buf.extend_from_slice(raw);
       return;
-    }
+    };
+    let from = raw[0];
     let inner = &raw[1..raw.len() - 1];
     buf.push(to);
     let mut k = 0;
@@ -1337,12 +1337,9 @@ impl<'a> Printer<'a> {
 
   /// The width of the JSON5 string `raw` once it's rendered by `render_json5_string`.
   fn json5_string_width(&self, raw: &[u8]) -> usize {
-    let from = raw[0];
-    let to = self.json5_quote(raw);
-    if from == to {
+    let Some((to, counts)) = self.json5_quote_change(raw) else {
       return char_width(raw);
-    }
-    let counts = QuoteCounts::of(&raw[1..raw.len() - 1]);
+    };
     let (removed, added) = if to == b'"' {
       (counts.escaped_single, counts.bare_double)
     } else {
@@ -1351,24 +1348,29 @@ impl<'a> Printer<'a> {
     char_width(raw) - removed + added
   }
 
-  /// The quote that the JSON5 string `raw` gets.
-  fn json5_quote(&self, raw: &[u8]) -> u8 {
-    let prefer = match self.quote_style {
-      QuoteStyle::Preserve => return raw[0],
-      QuoteStyle::AlwaysDouble => return b'"',
-      QuoteStyle::AlwaysSingle => return b'\'',
-      QuoteStyle::PreferDouble => b'"',
-      QuoteStyle::PreferSingle => b'\'',
+  /// The quote that the JSON5 string `raw` changes to, with the quotes in its text, or `None` when
+  /// it keeps its quotes. Only looks through the text when it might change.
+  fn json5_quote_change(&self, raw: &[u8]) -> Option<(u8, QuoteCounts)> {
+    let (quote, is_preferred) = match self.quote_style {
+      QuoteStyle::Preserve => return None,
+      QuoteStyle::AlwaysDouble => (b'"', false),
+      QuoteStyle::AlwaysSingle => (b'\'', false),
+      QuoteStyle::PreferDouble => (b'"', true),
+      QuoteStyle::PreferSingle => (b'\'', true),
     };
+    if !is_preferred && raw[0] == quote {
+      return None;
+    }
     let counts = QuoteCounts::of(&raw[1..raw.len() - 1]);
     let doubles = counts.escaped_double + counts.bare_double;
     let singles = counts.escaped_single + counts.bare_single;
-    // the other quote when it needs fewer escapes
-    match prefer {
-      b'"' if doubles > singles => b'\'',
-      b'\'' if singles > doubles => b'"',
-      _ => prefer,
-    }
+    // a preferred quote gives way to the other when that needs fewer escapes
+    let to = match quote {
+      b'"' if is_preferred && doubles > singles => b'\'',
+      b'\'' if is_preferred && singles > doubles => b'"',
+      _ => quote,
+    };
+    (to != raw[0]).then_some((to, counts))
   }
 
   /// The quote that a property name without quotes gets when it's quoted in JSON5.
