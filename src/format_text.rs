@@ -128,7 +128,7 @@ fn format_bytes_inner(
   };
   // only used for jsonc trailing commas, so avoid matching the path otherwise
   let is_jsonc = config.trailing_commas == TrailingCommaKind::Jsonc && is_jsonc_file(path, config);
-  format_streaming(&bytes, config, is_jsonc, memory).map_err(|err| FormatError::new(err, &bytes))
+  format_streaming(&bytes, config, is_jsonc, is_json5_file(path), memory).map_err(|err| FormatError::new(err, &bytes))
 }
 
 const BOM: &str = "\u{FEFF}";
@@ -137,9 +137,16 @@ pub(crate) fn strip_bom(text: &str) -> &str {
   text.strip_prefix(BOM).unwrap_or(text)
 }
 
+fn is_json5_file(path: &Path) -> bool {
+  path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json5"))
+}
+
+/// Whether the file allows trailing commas.
 fn is_jsonc_file(path: &Path, config: &Configuration) -> bool {
   fn has_jsonc_extension(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jsonc"))
+    path
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonc") || ext.eq_ignore_ascii_case("json5"))
   }
 
   fn is_special_json_file(path: &Path, config: &Configuration) -> bool {
@@ -220,6 +227,7 @@ mod tests {
     assert!(!is_jsonc_file(&PathBuf::from("/asdf.json"), &config));
     assert!(is_jsonc_file(&PathBuf::from("/asdf.jsonc"), &config));
     assert!(is_jsonc_file(&PathBuf::from("/ASDF.JSONC"), &config));
+    assert!(is_jsonc_file(&PathBuf::from("/asdf.json5"), &config));
     assert!(is_jsonc_file(&PathBuf::from("/tsconfig.json"), &config));
     assert!(is_jsonc_file(&PathBuf::from("/test/.vscode/settings.json"), &config));
     assert!(!is_jsonc_file(&PathBuf::from("/test/vscode/settings.json"), &config));

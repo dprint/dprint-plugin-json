@@ -20,8 +20,8 @@ use crate::configuration::EofNewLineKind;
 use crate::configuration::TrailingCommaKind;
 
 /// Formats the (already validated) token stream.
-pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, is_jsonc: bool) -> Vec<u8> {
-  let mut p = Printer::new(src, toks, config, is_jsonc);
+pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, is_jsonc: bool, is_json5: bool) -> Vec<u8> {
+  let mut p = Printer::new(src, toks, config, is_jsonc, is_json5);
   p.emit_root();
   p.out
 }
@@ -119,6 +119,8 @@ struct Printer<'a> {
   indent_width: usize,
   use_tabs: bool,
   is_jsonc: bool,
+  /// Whether property names and strings are kept as written, as JSON5 allows more ways to write them.
+  is_json5: bool,
   any_comments: bool,
   force_space_after_slashes: bool,
   ignore_text: &'a str,
@@ -131,7 +133,7 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, is_jsonc: bool) -> Self {
+  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, is_jsonc: bool, is_json5: bool) -> Self {
     Printer {
       src,
       toks,
@@ -146,6 +148,7 @@ impl<'a> Printer<'a> {
       indent_width: config.indent_width as usize,
       use_tabs: config.use_tabs,
       is_jsonc,
+      is_json5,
       any_comments: toks.iter().any(|t| is_comment(t.kind)),
       force_space_after_slashes: config.comment_line_force_space_after_slashes,
       ignore_text: &config.ignore_node_comment_text,
@@ -1103,9 +1106,13 @@ impl<'a> Printer<'a> {
   /// U+001F), which JSON doesn't allow unescaped in strings, get escaped. That includes a control
   /// character escaped the JSON5 way (ex. a backslash then a tab), and a JSON5 line continuation
   /// (a backslash then a newline) is removed since it means nothing. Works on bytes, so text that
-  /// isn't valid UTF-8 passes through.
+  /// isn't valid UTF-8 passes through. In JSON5, the string is kept as written.
   fn render_string(&self, t: &Token, buf: &mut Vec<u8>) {
     let raw = &self.src[t.start()..t.end()];
+    if self.is_json5 {
+      buf.extend_from_slice(raw);
+      return;
+    }
     let is_single_quoted = raw[0] == b'\'';
     let inner = &raw[1..raw.len() - 1];
     buf.push(b'"');
@@ -1155,6 +1162,10 @@ impl<'a> Printer<'a> {
   fn plain_ascii_string(&self, t: &Token) -> Option<&'a [u8]> {
     debug_assert_eq!(t.kind, Kind::String);
     let raw = &self.src[t.start()..t.end()];
+    if self.is_json5 && raw[0] == b'\'' {
+      // kept in its single quotes
+      return None;
+    }
     let is_single_quoted = u8::from(raw[0] == b'\'');
     let text = &raw[1..raw.len() - 1];
     // without branches, which looks at many bytes at a time
@@ -1170,6 +1181,9 @@ impl<'a> Printer<'a> {
   /// The width of the string at `t` once it's rendered by `render_string`.
   fn string_width(&self, t: &Token) -> usize {
     let raw = &self.src[t.start()..t.end()];
+    if self.is_json5 {
+      return char_width(raw);
+    }
     let is_single_quoted = raw[0] == b'\'';
     let inner = &raw[1..raw.len() - 1];
     // most strings are written as they are, like in `render_string`
@@ -1232,6 +1246,8 @@ impl<'a> Printer<'a> {
   fn key_width(&self, t: &Token) -> usize {
     if t.kind == Kind::String {
       self.string_width(t)
+    } else if self.is_json5 {
+      char_width(&self.src[t.start()..t.end()])
     } else {
       2 + char_width(&self.src[t.start()..t.end()])
     }
@@ -1251,6 +1267,8 @@ impl<'a> Printer<'a> {
   fn render_key(&self, t: &Token, buf: &mut Vec<u8>) {
     if t.kind == Kind::String {
       self.render_string(t, buf);
+    } else if self.is_json5 {
+      buf.extend_from_slice(&self.src[t.start()..t.end()]);
     } else {
       buf.push(b'"');
       buf.extend_from_slice(&self.src[t.start()..t.end()]);
@@ -1566,7 +1584,7 @@ mod tests {
       let mut toks = BumpVec::new_in(arena.bump());
       tokenize(string, &mut toks).unwrap();
       assert_eq!(toks.len(), 1, "{}", String::from_utf8_lossy(string));
-      let printer = Printer::new(string, &toks, &config, false);
+      let printer = Printer::new(string, &toks, &config, false, false);
       let mut rendered = Vec::new();
       printer.render_string(&toks[0], &mut rendered);
       assert_eq!(
