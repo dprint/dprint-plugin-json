@@ -176,6 +176,7 @@ mod tests {
 
   use crate::configuration::ConfigurationBuilder;
   use crate::configuration::EofNewLineKind;
+  use crate::configuration::QuotePropsKind;
   use crate::configuration::TrailingCommaKind;
 
   use super::super::configuration::resolve_config;
@@ -359,6 +360,18 @@ mod tests {
     assert_eq!(format(&config, r#"'a\\\'b"c'"#), r#""a\\'b\"c""#.to_string() + "\n");
     // other json5 escapes are left alone
     assert_eq!(format(&config, r#""\x41\v\0""#), r#""\x41\v\0""#.to_string() + "\n");
+  }
+
+  #[test]
+  fn keeps_the_quotes_of_json5_names_with_escapes() {
+    // the spec files can't express these since they unescape the text
+    let config = ConfigurationBuilder::new()
+      .json5_quote_props(QuotePropsKind::AsNeeded)
+      .build();
+    let path = Path::new("/file.json5");
+    let text = r#"{ "a\u0062": 1, "c": 2 }"#;
+    let output = format_text(path, text, &config, &FormatMemory::new()).unwrap();
+    assert_eq!(output.as_deref(), Some(concat!(r#"{ "a\u0062": 1, c: 2 }"#, "\n")));
   }
 
   #[test]

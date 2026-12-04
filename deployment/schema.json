@@ -53,6 +53,12 @@
     "properties": [
       "packageJson.applyConventions"
     ]
+  }, {
+    "title": "JSON5",
+    "description": "How `.json5` files are written, beyond the JSON syntax.",
+    "properties": [
+      "json5.quoteProps"
+    ]
   }],
   "definitions": {
     "preferSingleLine": {
@@ -213,6 +219,31 @@
           "{",
           "  \"point\": {\"x\": 1, \"y\": 2},",
           "  \"size\": { \"width\": 10, \"height\": 20 }",
+          "}"
+        ]
+      }
+    },
+    "json5.quoteProps": {
+      "description": "How to write the names of properties in `.json5` files. Names in other files are always in double quotes.",
+      "type": "string",
+      "default": "preserve",
+      "oneOf": [{
+        "const": "preserve",
+        "description": "Keeps the names as written."
+      }, {
+        "const": "asNeeded",
+        "description": "Removes the quotes of names that don't need them. Ex. `{ \"a\": 1, \"b-c\": 2 }` becomes `{ a: 1, \"b-c\": 2 }`."
+      }, {
+        "const": "consistent",
+        "description": "Quotes every name in an object when one of them needs quotes, and otherwise removes them. Ex. `{ a: 1, \"b-c\": 2 }` becomes `{ \"a\": 1, \"b-c\": 2 }`."
+      }],
+      "x-example": {
+        "extension": "json5",
+        "input": [
+          "{",
+          "  \"name\": \"inventory-service\",",
+          "  'port': 8080,",
+          "  headers: { \"content-type\": \"application/json\", accept: \"*/*\" }",
           "}"
         ]
       }

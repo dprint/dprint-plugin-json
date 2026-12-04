@@ -1,0 +1,24 @@
+-- /file.json5 --
+~~ json5.quoteProps: asNeeded ~~
+== should remove the quotes of names that don't need them ==
+{"a": 1, 'b': 2, "$c_1": 3, "d-e": 4, '1': 5, "": 6, g: 8, "é": 9}
+
+[expect]
+{ a: 1, b: 2, $c_1: 3, "d-e": 4, '1': 5, "": 6, g: 8, "é": 9 }
+
+== should remove them in nested objects ==
+{
+  "a": {"b": 1,
+    "c-d": 2},
+}
+
+[expect]
+{
+  a: { b: 1, "c-d": 2 },
+}
+
+== should measure names without their quotes ==
+{ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+
+[expect]
+{ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
