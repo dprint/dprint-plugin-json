@@ -1,0 +1,25 @@
+-- /file.json5 --
+~~ json5.quoteProps: consistent ~~
+== should remove the quotes when no name needs them ==
+{"a": 1, 'b': 2, c: 3}
+
+[expect]
+{ a: 1, b: 2, c: 3 }
+
+== should quote every name when one needs quotes ==
+{"a": 1, 'b': 2, c: 3, "d-e": 4}
+
+[expect]
+{ "a": 1, 'b': 2, "c": 3, "d-e": 4 }
+
+== should decide for each object on its own ==
+{
+  a: {"b": 1},
+  "c-d": {e: 1, "f-g": 2},
+}
+
+[expect]
+{
+  "a": { b: 1 },
+  "c-d": { "e": 1, "f-g": 2 },
+}

@@ -1,6 +1,7 @@
 use super::Configuration;
 use super::builder::ConfigurationBuilder;
 use super::types::EofNewLineKind;
+use super::types::QuotePropsKind;
 use super::types::TrailingCommaKind;
 use crate::glob;
 use dprint_core::configuration::*;
@@ -105,6 +106,12 @@ pub fn resolve_config(
       &mut diagnostics,
     ),
     json_trailing_comma_files: get_trailing_comma_files(&mut config, "jsonTrailingCommaFiles", &mut diagnostics),
+    json5_quote_props: get_value(
+      &mut config,
+      "json5.quoteProps",
+      QuotePropsKind::Preserve,
+      &mut diagnostics,
+    ),
   };
 
   diagnostics.extend(get_unknown_property_diagnostics(config));

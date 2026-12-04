@@ -1,0 +1,6 @@
+~~ json5.quoteProps: asNeeded ~~
+== should not change the names in a JSON file ==
+{"a": 1, b: 2}
+
+[expect]
+{ "a": 1, "b": 2 }

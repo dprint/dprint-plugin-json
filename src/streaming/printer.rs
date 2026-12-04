@@ -18,6 +18,7 @@ use super::is_comment;
 use super::is_open;
 use crate::configuration::Configuration;
 use crate::configuration::EofNewLineKind;
+use crate::configuration::QuotePropsKind;
 use crate::configuration::TrailingCommaKind;
 
 /// Formats the (already validated) token stream.
@@ -55,6 +56,20 @@ enum Question {
   StructurallyMultiLine = 0,
   HasForcingComment = 2,
   KeepsMultiLine = 4,
+  NameNeedsQuotes = 6,
+}
+
+/// How the names of an object's properties are written.
+#[derive(Clone, Copy, PartialEq)]
+enum NameQuotes {
+  /// In double quotes, as JSON requires.
+  Json,
+  /// As written, in JSON5.
+  AsWritten,
+  /// Without quotes where they aren't needed, in JSON5.
+  AsNeeded,
+  /// In quotes, keeping the quotes of a name in quotes, in JSON5.
+  Quoted,
 }
 
 /// Text rendered on a single line, or only measured when there's nowhere to write it, which
@@ -121,6 +136,7 @@ struct Printer<'a> {
   use_tabs: bool,
   is_jsonc: bool,
   is_json5: bool,
+  quote_props: QuotePropsKind,
   any_comments: bool,
   force_space_after_slashes: bool,
   ignore_text: &'a str,
@@ -149,6 +165,7 @@ impl<'a> Printer<'a> {
       use_tabs: config.use_tabs,
       is_jsonc: options.is_jsonc,
       is_json5: options.is_json5,
+      quote_props: config.json5_quote_props,
       any_comments: toks.iter().any(|t| is_comment(t.kind)),
       force_space_after_slashes: config.comment_line_force_space_after_slashes,
       ignore_text: &config.ignore_node_comment_text,
@@ -416,6 +433,7 @@ impl<'a> Printer<'a> {
     let close = self.toks[open].close();
     let is_array = self.toks[open].kind == Kind::ArrOpen;
     let last_member = self.last_member(open);
+    let quotes = self.name_quotes(open);
     self.emit_ascii(if is_array { b"[" } else { b"{" });
     let inner = level + 1;
     let mut idx = open + 1;
@@ -491,7 +509,7 @@ impl<'a> Printer<'a> {
       last_was_statement = false;
       prev_was_own_line_comment = false;
       member_on_comment_line = false;
-      idx = self.emit_member(idx, inner, is_array, extra_trailing);
+      idx = self.emit_member(idx, inner, is_array, quotes, extra_trailing);
     }
 
     self.nl();
@@ -504,7 +522,14 @@ impl<'a> Printer<'a> {
   /// comments that sit between the value and the comma. Returns the index
   /// positioned just after the consumed comma (or after the value when there is
   /// none), so comments after the comma are left to the caller.
-  fn emit_member(&mut self, idx: usize, level: usize, is_array: bool, extra_trailing: usize) -> usize {
+  fn emit_member(
+    &mut self,
+    idx: usize,
+    level: usize,
+    is_array: bool,
+    quotes: NameQuotes,
+    extra_trailing: usize,
+  ) -> usize {
     let ignored = self.is_ignored(idx);
     let value_idx = if is_array { idx } else { self.object_value_index(idx) };
     let value_end = self.skip_value_index(value_idx);
@@ -542,7 +567,7 @@ impl<'a> Printer<'a> {
     } else if is_array {
       self.print_value(value_idx, level, trailing);
     } else {
-      self.emit_object_property(idx, value_idx, level, trailing);
+      self.emit_object_property(idx, value_idx, level, quotes, trailing);
     }
 
     if !src_comma {
@@ -579,9 +604,17 @@ impl<'a> Printer<'a> {
     comma_idx + 1
   }
 
-  fn emit_object_property(&mut self, key_idx: usize, value_idx: usize, level: usize, trailing: usize) {
+  fn emit_object_property(
+    &mut self,
+    key_idx: usize,
+    value_idx: usize,
+    level: usize,
+    quotes: NameQuotes,
+    trailing: usize,
+  ) {
     let key = &self.toks[key_idx];
-    match (key.kind == Kind::String)
+    // most names are a string that's written as it is
+    match (key.kind == Kind::String && quotes != NameQuotes::AsNeeded)
       .then(|| self.plain_ascii_string(key))
       .flatten()
     {
@@ -590,7 +623,7 @@ impl<'a> Printer<'a> {
         self.emit_ascii(text);
         self.emit_ascii(b"\"");
       }
-      None => self.emit_with(|p, out| p.render_key(&p.toks[key_idx], out)),
+      None => self.emit_with(|p, out| p.render_key(&p.toks[key_idx], quotes, out)),
     }
 
     // comments on the key's line stay before the colon and the rest move after it
@@ -743,6 +776,7 @@ impl<'a> Printer<'a> {
     }
     flat.push_ascii(if is_array { b"[" } else { b"{" });
     let pad = !is_array && self.space_surrounding_properties && self.next_non_comment(i + 1) != close;
+    let quotes = self.name_quotes(i);
     if pad {
       flat.push_ascii(b" ");
     }
@@ -784,7 +818,7 @@ impl<'a> Printer<'a> {
       idx = if is_array {
         self.flat_value(idx, flat)
       } else {
-        self.flat_property(idx, flat)
+        self.flat_property(idx, quotes, flat)
       };
       prev = Prev::Value;
     }
@@ -795,7 +829,7 @@ impl<'a> Printer<'a> {
     close + 1
   }
 
-  fn flat_property(&self, key_idx: usize, flat: &mut Flat) -> usize {
+  fn flat_property(&self, key_idx: usize, quotes: NameQuotes, flat: &mut Flat) -> usize {
     let value_idx = self.object_value_index(key_idx);
     if self.is_ignored(key_idx) {
       let end = self.skip_value_index(value_idx);
@@ -805,7 +839,7 @@ impl<'a> Printer<'a> {
       return end;
     }
     let key = &self.toks[key_idx];
-    flat.write(|| self.key_width(key), |out| self.render_key(key, out));
+    flat.write(|| self.key_width(key, quotes), |out| self.render_key(key, quotes, out));
     // only block comments on the same line can be around the colon, since anything else breaks
     // the object up
     let colon_idx = self.colon_index(key_idx);
@@ -1062,6 +1096,30 @@ impl<'a> Printer<'a> {
     })
   }
 
+  /// How the names of the properties of the object at `open` are written.
+  fn name_quotes(&self, open: usize) -> NameQuotes {
+    if !self.is_json5 {
+      return NameQuotes::Json;
+    }
+    match self.quote_props {
+      QuotePropsKind::Preserve => NameQuotes::AsWritten,
+      QuotePropsKind::AsNeeded => NameQuotes::AsNeeded,
+      QuotePropsKind::Consistent => {
+        let any_needs_quotes = self.toks[open].kind == Kind::ObjOpen
+          && self.memoized(open, Question::NameNeedsQuotes, || {
+            self
+              .members(open)
+              .any(|key| self.unquoted_name(&self.toks[key]).is_none())
+          });
+        if any_needs_quotes {
+          NameQuotes::Quoted
+        } else {
+          NameQuotes::AsNeeded
+        }
+      }
+    }
+  }
+
   fn trailing_comma_for_last(&self, had_comma: bool) -> bool {
     match self.trailing_commas {
       TrailingCommaKind::Always => true,
@@ -1243,10 +1301,14 @@ impl<'a> Printer<'a> {
   }
 
   /// The width of the key at `t` once it's rendered by `render_key`.
-  fn key_width(&self, t: &Token) -> usize {
-    if t.kind == Kind::String {
+  fn key_width(&self, t: &Token, quotes: NameQuotes) -> usize {
+    if quotes == NameQuotes::AsNeeded
+      && let Some(name) = self.unquoted_name(t)
+    {
+      char_width(name)
+    } else if t.kind == Kind::String {
       self.string_width(t)
-    } else if self.is_json5 {
+    } else if quotes == NameQuotes::AsWritten {
       char_width(&self.src[t.start()..t.end()])
     } else {
       2 + char_width(&self.src[t.start()..t.end()])
@@ -1264,16 +1326,30 @@ impl<'a> Printer<'a> {
     char_width(&rendered)
   }
 
-  fn render_key(&self, t: &Token, buf: &mut Vec<u8>) {
-    if t.kind == Kind::String {
+  fn render_key(&self, t: &Token, quotes: NameQuotes, buf: &mut Vec<u8>) {
+    if quotes == NameQuotes::AsNeeded
+      && let Some(name) = self.unquoted_name(t)
+    {
+      buf.extend_from_slice(name);
+    } else if t.kind == Kind::String {
       self.render_string(t, buf);
-    } else if self.is_json5 {
+    } else if quotes == NameQuotes::AsWritten {
       buf.extend_from_slice(&self.src[t.start()..t.end()]);
     } else {
       buf.push(b'"');
       buf.extend_from_slice(&self.src[t.start()..t.end()]);
       buf.push(b'"');
     }
+  }
+
+  /// The name of the property at `t` without quotes, when it can be written without them.
+  fn unquoted_name(&self, t: &Token) -> Option<&'a [u8]> {
+    let text = &self.src[t.start()..t.end()];
+    if t.kind != Kind::String {
+      return Some(text);
+    }
+    let name = &text[1..text.len() - 1];
+    is_identifier_name(name).then_some(name)
   }
 
   fn render_comment(&self, t: &Token, buf: &mut Vec<u8>) {
@@ -1476,6 +1552,13 @@ fn char_width(bytes: &[u8]) -> usize {
       })
       .sum(),
   }
+}
+
+/// Whether `name` can be a property name without quotes. Only ASCII names are, though JSON5 also
+/// allows Unicode letters, as some JSON5 parsers don't.
+fn is_identifier_name(name: &[u8]) -> bool {
+  let is_start = |b: &u8| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$');
+  name.first().is_some_and(is_start) && name[1..].iter().all(|b| is_start(b) || b.is_ascii_digit())
 }
 
 fn text_has_dprint_ignore(text: &[u8], searching: &[u8]) -> bool {
