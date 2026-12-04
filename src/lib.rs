@@ -10,6 +10,7 @@ pub use format_memory::FormatMemory;
 pub use format_range::format_text_range;
 pub use format_text::format_bytes;
 pub use format_text::format_text;
+pub use streaming::FormatStreamingOptions;
 pub use streaming::format_streaming;
 
 #[cfg(feature = "wasm")]

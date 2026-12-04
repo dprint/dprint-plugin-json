@@ -10,6 +10,7 @@ use std::cell::Cell;
 
 use dprint_core::configuration::NewLineKind;
 
+use super::FormatStreamingOptions;
 use super::Kind;
 use super::Token;
 use super::is_close;
@@ -19,17 +20,8 @@ use crate::configuration::Configuration;
 use crate::configuration::EofNewLineKind;
 use crate::configuration::TrailingCommaKind;
 
-/// What the printer needs to know about the file beyond its configuration.
-#[derive(Clone, Copy, Default)]
-pub(super) struct PrinterOptions {
-  /// Whether the `"jsonc"` trailing commas setting adds trailing commas.
-  pub is_jsonc: bool,
-  /// Whether property names and strings are kept as written, as JSON5 allows more ways to write them.
-  pub is_json5: bool,
-}
-
 /// Formats the (already validated) token stream.
-pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, options: PrinterOptions) -> Vec<u8> {
+pub(super) fn format(src: &[u8], toks: &[Token], config: &Configuration, options: FormatStreamingOptions) -> Vec<u8> {
   let mut p = Printer::new(src, toks, config, options);
   p.emit_root();
   p.out
@@ -141,7 +133,7 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, options: PrinterOptions) -> Self {
+  fn new(src: &'a [u8], toks: &'a [Token], config: &'a Configuration, options: FormatStreamingOptions) -> Self {
     Printer {
       src,
       toks,
@@ -1592,7 +1584,7 @@ mod tests {
       let mut toks = BumpVec::new_in(arena.bump());
       tokenize(string, &mut toks).unwrap();
       assert_eq!(toks.len(), 1, "{}", String::from_utf8_lossy(string));
-      let printer = Printer::new(string, &toks, &config, PrinterOptions::default());
+      let printer = Printer::new(string, &toks, &config, FormatStreamingOptions::default());
       let mut rendered = Vec::new();
       printer.render_string(&toks[0], &mut rendered);
       assert_eq!(

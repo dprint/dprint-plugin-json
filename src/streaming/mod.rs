@@ -87,18 +87,23 @@ pub struct StreamError {
   pub message: &'static str,
 }
 
+/// What [`format_streaming`] needs to know about the file beyond its configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FormatStreamingOptions {
+  /// Whether the `"jsonc"` trailing commas setting adds trailing commas.
+  pub is_jsonc: bool,
+  /// Whether property names and strings are kept as written (ex. unquoted names and single
+  /// quotes), as JSON5 allows, instead of being written in double quotes like JSON.
+  pub is_json5: bool,
+}
+
 /// Format JSON/JSONC bytes directly, no parser. Validates the grammar itself
 /// and returns `Err` with a byte range + message on a syntax error. Works on
 /// arbitrary bytes — invalid UTF-8 inside strings is preserved.
-///
-/// `is_jsonc` is whether the `"jsonc"` trailing commas setting adds trailing commas, and
-/// `is_json5` keeps property names and strings as written (ex. unquoted names and single quotes)
-/// instead of writing them in double quotes like JSON.
 pub fn format_streaming(
   src: &[u8],
   config: &Configuration,
-  is_jsonc: bool,
-  is_json5: bool,
+  options: FormatStreamingOptions,
   memory: &FormatMemory,
 ) -> Result<Vec<u8>, StreamError> {
   if u32::try_from(src.len()).is_err() {
@@ -116,12 +121,7 @@ pub fn format_streaming(
   // validate the tokens before a token that can't be read, so the first error is the one reported
   let token_error = tokenize(src, &mut toks).err();
   validate(&mut toks, src, token_error)?;
-  Ok(printer::format(
-    src,
-    &toks,
-    config,
-    printer::PrinterOptions { is_jsonc, is_json5 },
-  ))
+  Ok(printer::format(src, &toks, config, options))
 }
 
 /// About the most tokens the text has. A string or word is followed by punctuation or is the last
@@ -565,7 +565,13 @@ mod tests {
     let mut input = b"{\n\"a\":\"".to_vec();
     input.extend_from_slice(&[0xed, 0xa0, 0xb4]); // lone surrogate, invalid UTF-8
     input.extend_from_slice(b"\"}");
-    let out = format_streaming(&input, &default_config(), false, false, &FormatMemory::new()).expect("should format");
+    let out = format_streaming(
+      &input,
+      &default_config(),
+      FormatStreamingOptions::default(),
+      &FormatMemory::new(),
+    )
+    .expect("should format");
     // bytes preserved verbatim inside the string (input was written multi-line)
     let mut expected = b"{\n  \"a\": \"".to_vec();
     expected.extend_from_slice(&[0xed, 0xa0, 0xb4]);
@@ -575,9 +581,14 @@ mod tests {
 
   #[test]
   fn reports_syntax_error_without_a_parser() {
-    let err = format_streaming(b"{ &*&* }", &default_config(), false, false, &FormatMemory::new())
-      .err()
-      .unwrap();
+    let err = format_streaming(
+      b"{ &*&* }",
+      &default_config(),
+      FormatStreamingOptions::default(),
+      &FormatMemory::new(),
+    )
+    .err()
+    .unwrap();
     assert_eq!(err.message, "Unexpected token");
     assert_eq!((err.start, err.end), (2, 3)); // the `&`
   }

@@ -7,6 +7,7 @@ use super::configuration::TrailingCommaKind;
 use super::format_memory::FormatMemory;
 use super::glob;
 use super::package_json;
+use crate::streaming::FormatStreamingOptions;
 use crate::streaming::StreamError;
 use crate::streaming::format_streaming;
 
@@ -128,7 +129,11 @@ fn format_bytes_inner(
   };
   // only used for jsonc trailing commas, so avoid matching the path otherwise
   let is_jsonc = config.trailing_commas == TrailingCommaKind::Jsonc && is_jsonc_file(path, config);
-  format_streaming(&bytes, config, is_jsonc, is_json5_file(path), memory).map_err(|err| FormatError::new(err, &bytes))
+  let options = FormatStreamingOptions {
+    is_jsonc,
+    is_json5: is_json5_file(path),
+  };
+  format_streaming(&bytes, config, options, memory).map_err(|err| FormatError::new(err, &bytes))
 }
 
 const BOM: &str = "\u{FEFF}";
