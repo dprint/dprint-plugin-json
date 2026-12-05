@@ -93,11 +93,14 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
     }
 
     // UTF-8 isn't decoded so that a file with bytes that aren't valid UTF-8 (ex. in a string) can
-    // still be formatted, and a byte order mark is put back on the formatted bytes
+    // still be formatted
     let (bom, bytes) = match request.file_bytes.strip_prefix(&UTF8_BOM) {
       Some(bytes) => (&UTF8_BOM[..], bytes),
       None => (&[][..], &request.file_bytes[..]),
     };
+    // formatting the whole file removes a byte order mark, but formatting a range only changes
+    // the range, so the mark is put back on the formatted bytes
+    let removes_bom = request.range.is_none() && !bom.is_empty();
     let result = match request.range {
       // range formatting finds the members to replace with a parser that needs text, so a file
       // that isn't valid UTF-8 is left as it is rather than formatting more than the range
@@ -118,6 +121,10 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
       None => format_bytes(request.file_path, bytes, request.config, &self.memory),
     };
     let result = result.map(|maybe_bytes| {
+      if removes_bom {
+        // the file changes even when the text is already formatted, since the mark is removed
+        return Some(maybe_bytes.unwrap_or_else(|| bytes.to_vec()));
+      }
       maybe_bytes.map(|formatted| {
         if bom.is_empty() {
           formatted
