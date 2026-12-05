@@ -120,20 +120,23 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
       // the bytes are formatted directly, so a file that isn't valid UTF-8 can be formatted
       None => format_bytes(request.file_path, bytes, request.config, &self.memory),
     };
-    let result = result.map(|maybe_bytes| {
-      if removes_bom {
-        // the file changes even when the text is already formatted, since the mark is removed
-        return Some(maybe_bytes.unwrap_or_else(|| bytes.to_vec()));
+    let maybe_bytes = result.map_err(FormatError::new)?;
+    if removes_bom {
+      // the file changes even when the text is already formatted, since the mark is removed
+      return Ok(Some(maybe_bytes.unwrap_or_else(|| {
+        // the mark is removed from the file's bytes rather than copying the rest of them
+        let mut file_bytes = request.file_bytes;
+        file_bytes.drain(..UTF8_BOM.len());
+        file_bytes
+      })));
+    }
+    Ok(maybe_bytes.map(|formatted| {
+      if bom.is_empty() {
+        formatted
+      } else {
+        [bom, &formatted].concat()
       }
-      maybe_bytes.map(|formatted| {
-        if bom.is_empty() {
-          formatted
-        } else {
-          [bom, &formatted].concat()
-        }
-      })
-    });
-    result.map_err(FormatError::new)
+    }))
   }
 }
 
