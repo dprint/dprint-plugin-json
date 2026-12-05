@@ -93,11 +93,14 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
     }
 
     // UTF-8 isn't decoded so that a file with bytes that aren't valid UTF-8 (ex. in a string) can
-    // still be formatted, and a byte order mark is put back on the formatted bytes
+    // still be formatted
     let (bom, bytes) = match request.file_bytes.strip_prefix(&UTF8_BOM) {
       Some(bytes) => (&UTF8_BOM[..], bytes),
       None => (&[][..], &request.file_bytes[..]),
     };
+    // formatting the whole file removes a byte order mark, but formatting a range only changes
+    // the range, so the mark is put back on the formatted bytes
+    let removes_bom = request.range.is_none() && !bom.is_empty();
     let result = match request.range {
       // range formatting finds the members to replace with a parser that needs text, so a file
       // that isn't valid UTF-8 is left as it is rather than formatting more than the range
@@ -117,16 +120,23 @@ impl SyncPluginHandler<Configuration> for JsonPluginHandler {
       // the bytes are formatted directly, so a file that isn't valid UTF-8 can be formatted
       None => format_bytes(request.file_path, bytes, request.config, &self.memory),
     };
-    let result = result.map(|maybe_bytes| {
-      maybe_bytes.map(|formatted| {
-        if bom.is_empty() {
-          formatted
-        } else {
-          [bom, &formatted].concat()
-        }
-      })
-    });
-    result.map_err(FormatError::new)
+    let maybe_bytes = result.map_err(FormatError::new)?;
+    if removes_bom {
+      // the file changes even when the text is already formatted, since the mark is removed
+      return Ok(Some(maybe_bytes.unwrap_or_else(|| {
+        // the mark is removed from the file's bytes rather than copying the rest of them
+        let mut file_bytes = request.file_bytes;
+        file_bytes.drain(..UTF8_BOM.len());
+        file_bytes
+      })));
+    }
+    Ok(maybe_bytes.map(|formatted| {
+      if bom.is_empty() {
+        formatted
+      } else {
+        [bom, &formatted].concat()
+      }
+    }))
   }
 }
 
