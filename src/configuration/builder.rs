@@ -123,7 +123,7 @@ impl ConfigurationBuilder {
 
   /// Whether to use trailing commas.
   ///
-  /// Default: `TrailingCommaKind::Jsonc`
+  /// Default: `TrailingCommaKind::Maintain`
   pub fn trailing_commas(&mut self, value: TrailingCommaKind) -> &mut Self {
     self.insert("trailingCommas", value.to_string().into())
   }
