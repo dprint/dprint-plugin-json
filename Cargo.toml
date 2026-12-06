@@ -24,7 +24,7 @@ panic = "abort"
 wasm = ["serde_json", "dprint-core/wasm"]
 
 [dependencies]
-dprint-core = { version = "0.80.7", features = ["formatting"] }
+dprint-core = { version = "0.80.8", features = ["formatting"] }
 # used by the package.json conventions (cst) and range formatting
 jsonc-parser = { version = "0.34.0", features = ["cst", "error_unicode_width"] }
 serde = { version = "1.0.144", features = ["derive"] }
@@ -34,5 +34,5 @@ unicode-width = "0.2.0"
 
 [dev-dependencies]
 debug-here = "0.2"
-dprint-development = "0.12.1"
+dprint-development = "0.12.2"
 serde_json = { version = "1.0" }
