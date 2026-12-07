@@ -14,13 +14,14 @@ use crate::streaming::format_streaming;
 /// Error that occurs while formatting.
 ///
 /// The [`Display`](std::fmt::Display) output is a formatted diagnostic, while
-/// the underlying [`StreamError`] can be recovered via [`Error::source`](std::error::Error::source).
+/// the underlying [`StreamError`] can be recovered via [`FormatError::stream_error`].
 #[derive(Debug, thiserror::Error)]
 #[error("{diagnostic}")]
 pub struct FormatError {
   diagnostic: String,
-  #[source]
-  source: StreamError,
+  // not the error's source, since the diagnostic already has its message and dprint would show
+  // the message again after the diagnostic
+  error: StreamError,
 }
 
 impl FormatError {
@@ -33,20 +34,17 @@ impl FormatError {
     };
     let range = (position(error.start), position(error.end));
     let diagnostic = dprint_core::formatting::utils::string_utils::format_diagnostic(Some(range), error.message, &text);
-    FormatError {
-      diagnostic,
-      source: error,
-    }
+    FormatError { diagnostic, error }
   }
 
   /// The error message without position or source highlight (ex. `Unexpected token`).
   pub fn message(&self) -> String {
-    self.source.message.to_string()
+    self.error.message.to_string()
   }
 
   /// The syntax error that caused this formatting error.
   pub fn stream_error(&self) -> &StreamError {
-    &self.source
+    &self.error
   }
 }
 
@@ -223,6 +221,18 @@ mod tests {
       message,
       "Line 1, column 3: Text cannot contain more than one JSON value\n\n  {},\n    ~"
     );
+  }
+
+  #[test]
+  fn diagnostic_has_message_once() {
+    let global_config = GlobalConfiguration::default();
+    let config = resolve_config(ConfigKeyMap::new(), &global_config).config;
+    let err = format_text(Path::new("."), "{ & }", &config, &FormatMemory::new())
+      .err()
+      .unwrap();
+    // dprint shows an error followed by its sources, so a source would repeat the message
+    assert!(std::error::Error::source(&err).is_none());
+    assert_eq!(err.to_string(), "Line 1, column 3: Unexpected token\n\n  { & }\n    ~");
   }
 
   #[test]
