@@ -549,8 +549,10 @@ fn validate(toks: &mut [Token], src: &[u8], token_error: Option<StreamError>) ->
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::configuration::{ConfigurationBuilder, resolve_config};
-  use dprint_core::configuration::{ConfigKeyMap, GlobalConfiguration};
+  use crate::configuration::ConfigurationBuilder;
+  use crate::configuration::resolve_config;
+  use dprint_core::configuration::ConfigKeyMap;
+  use dprint_core::configuration::GlobalConfiguration;
 
   fn default_config() -> Configuration {
     let _ = ConfigurationBuilder::new();

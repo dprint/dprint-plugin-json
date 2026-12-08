@@ -1,5 +1,6 @@
 use dprint_core::configuration::NewLineKind;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use serde::Serialize;
 
 use super::types::EofNewLineKind;
 use super::types::QuotePropsKind;
