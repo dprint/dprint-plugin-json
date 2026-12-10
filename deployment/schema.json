@@ -20,7 +20,6 @@
       "**/*-lock.json"
     ]
   },
-  "x-overview": "Supports:\n\n- JSON\n- JSONC (JSON with comments)\n- JSON5 (`.json5` files)\n\n## Install and Setup\n\nIn your project's directory with a dprint.json file, run:\n\n```shellsession\ndprint add json\n```\n\nThis will update your config file to have an entry for the plugin. Then optionally specify a `\"json\"` property to add configuration:\n\n```json\n{\n  \"json\": {\n    // json config goes here\n  },\n  \"plugins\": [\n    \"npm:@dprint/json@x.x.x\"\n  ]\n}\n```\n\n## JSON5\n\nIn `.json5` files, the plugin keeps what JSON5 allows as written: property names without quotes or in single quotes, strings in single quotes, and numbers like `.5`, `0xFF` or `Infinity`. Trailing commas follow `\"trailingCommas\": \"jsonc\"` like `.jsonc` files do.\n\nTo remove or add the quotes of property names, set `json5.quoteProps`, and to change the quotes of strings, set `json5.quoteStyle` (see the [configuration](/plugins/json/config/)). Files with other extensions are always written as JSON.\n",
   "x-playground": {
     "input": [
       "{\"name\":\"inventory-service\",\"version\":\"1.4.0\",",
