@@ -1,10 +1,8 @@
-Supports:
+Formats JSON code, including JSONC (JSON with comments) and [JSON5](#json5).
 
-- JSON
-- JSONC (JSON with comments)
-- JSON5 (`.json5` files)
+Formats .json, .jsonc, and .json5 files.
 
-## Install and Setup
+## Install and setup
 
 In your project's directory with a dprint.json file, run:
 
@@ -14,7 +12,7 @@ dprint add json
 
 This will update your config file to have an entry for the plugin. Then optionally specify a `"json"` property to add configuration:
 
-```json
+```jsonc
 {
   "json": {
     // json config goes here
