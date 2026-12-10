@@ -53,8 +53,8 @@ jobs:
         run: |-
           # update config schema to have version
           sed -i 's/json\/0.0.0/json\/${{ steps.get_tag_version.outputs.TAG_VERSION }}/' deployment/schema.json
-          # add the overview of the plugin's page on dprint.dev
-          jq --rawfile overview deployment/overview.md '. + {"x-overview": $overview}' deployment/schema.json > schema.tmp.json && mv schema.tmp.json deployment/schema.json
+          # add the overview of the plugin's page on dprint.dev, with this version in its npm specifier
+          jq --rawfile overview deployment/overview.md '(.["$id"] | split("/")[-2]) as $version | . + {"x-overview": ($overview | gsub("npm:@dprint/json@x\\.x\\.x"; "npm:@dprint/json@\($version)"))}' deployment/schema.json > schema.tmp.json && mv schema.tmp.json deployment/schema.json
           # rename the wasm file
           (cd target/wasm32-unknown-unknown/release/ && mv dprint_plugin_json.wasm plugin.wasm)
           # create release notes
