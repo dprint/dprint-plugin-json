@@ -408,9 +408,9 @@ impl<'a> Printer<'a> {
     if fits.unwrap_or_else(|| self.fits_flat(open, col, trailing)) {
       return true;
     }
+    // the line can't break before a lone comment that starts within the line's indentation
     let has_one_comment = self.toks[open].close() == open + 2;
-    let can_break_before_first = !has_one_comment || col + 1 > line_indent + self.indent_width;
-    !can_break_before_first
+    has_one_comment && col < line_indent + self.indent_width
   }
 
   fn print_array_inline(&mut self, open: usize, level: usize, trailing: usize) -> usize {
