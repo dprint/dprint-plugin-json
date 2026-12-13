@@ -308,7 +308,13 @@ impl<'a> Printer<'a> {
     if self.has_forcing_comment(open) || self.keeps_multi_line(open) {
       return Layout::MultiLine;
     }
-    let first_element = self.members(open).next().unwrap();
+    let Some(first_element) = self.members(open).next() else {
+      return if self.comments_only_is_flat(open, col, line_indent, trailing, fits) {
+        Layout::Flat
+      } else {
+        Layout::MultiLine
+      };
+    };
     let has_one_element = self.members(open).nth(1).is_none();
     // dprint-core can break the line before the first element when there's more than one or the
     // array doesn't start within the line's indentation
@@ -372,6 +378,10 @@ impl<'a> Printer<'a> {
     if self.structurally_multiline(open) {
       return false;
     }
+    let mut properties = self.members(open);
+    let Some(first) = properties.next() else {
+      return self.comments_only_is_flat(open, col, line_indent, trailing, fits);
+    };
     if fits.unwrap_or_else(|| self.fits_flat(open, col, trailing)) {
       return true;
     }
@@ -380,9 +390,27 @@ impl<'a> Printer<'a> {
     if self.space_surrounding_properties || col + 1 > line_indent + self.indent_width {
       return false;
     }
-    let mut properties = self.members(open);
-    let first = properties.next().unwrap();
     properties.next().is_none() && !is_open(self.toks[self.object_value_index(first)].kind)
+  }
+
+  /// Whether the object or array at `open` that only holds comments goes on a single line when it
+  /// starts at `col`. By now they're block comments on the line of its open token, which
+  /// dprint-core lays out like the elements of an array without a space around them, so a lone
+  /// comment stays on the line when the line can't break before it, like a lone element.
+  fn comments_only_is_flat(
+    &self,
+    open: usize,
+    col: usize,
+    line_indent: usize,
+    trailing: usize,
+    fits: Option<bool>,
+  ) -> bool {
+    if fits.unwrap_or_else(|| self.fits_flat(open, col, trailing)) {
+      return true;
+    }
+    let has_one_comment = self.toks[open].close() == open + 2;
+    let can_break_before_first = !has_one_comment || col + 1 > line_indent + self.indent_width;
+    !can_break_before_first
   }
 
   fn print_array_inline(&mut self, open: usize, level: usize, trailing: usize) -> usize {
