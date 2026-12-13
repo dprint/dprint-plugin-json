@@ -1,0 +1,27 @@
+~~ lineWidth: 40, spaceSurroundingProperties: false ~~
+== should put the comment of an object on its own line when it doesn't fit ==
+{
+  "types": { /* "node": 1, "jest": 2, "x": 3 */ }
+}
+
+[expect]
+{
+  "types": {
+    /* "node": 1, "jest": 2, "x": 3 */
+  }
+}
+
+== should keep the comment of an object on its line when it can't break before it ==
+[1, { /* "node": 1, "jest": 2, "other": 3 */ }]
+
+[expect]
+[
+  1,
+  {/* "node": 1, "jest": 2, "other": 3 */}
+]
+
+== should keep the comment of the root object on its line ==
+{ /* "node": 1, "jest": 2, "other": 3, "more": 4 */ }
+
+[expect]
+{/* "node": 1, "jest": 2, "other": 3, "more": 4 */}

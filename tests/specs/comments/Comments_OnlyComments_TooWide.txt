@@ -1,0 +1,63 @@
+~~ lineWidth: 40 ~~
+== should put the comment of an array on its own line when it doesn't fit ==
+{
+  "types": [ /* "node", "jest", "other" */ ],
+  "other": 1
+}
+
+[expect]
+{
+  "types": [
+    /* "node", "jest", "other" */
+  ],
+  "other": 1
+}
+
+== should put each comment of an array on its own line when they don't fit ==
+{
+  "types": [ /* "node", "jest" */ /* "other" */ ]
+}
+
+[expect]
+{
+  "types": [
+    /* "node", "jest" */
+    /* "other" */
+  ]
+}
+
+== should keep the comment of an array on its line when it can't break before it ==
+[1, [ /* "node", "jest", "other", "another" */ ]]
+
+[expect]
+[
+  1,
+  [/* "node", "jest", "other", "another" */]
+]
+
+== should keep the comment of the root array on its line ==
+[ /* "node", "jest", "other", "another", "more" */ ]
+
+[expect]
+[/* "node", "jest", "other", "another", "more" */]
+
+== should put the comment of an object on its own line when it doesn't fit ==
+{
+  "types": { /* "node": 1, "jest": 2, "x": 3 */ }
+}
+
+[expect]
+{
+  "types": {
+    /* "node": 1, "jest": 2, "x": 3 */
+  }
+}
+
+== should keep the comment of an object on its line when it can't break before it ==
+[1, { /* "node": 1, "jest": 2, "other": 3 */ }]
+
+[expect]
+[
+  1,
+  {/* "node": 1, "jest": 2, "other": 3 */}
+]
