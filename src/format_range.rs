@@ -390,7 +390,8 @@ fn line_break_indexes(gap: &str) -> impl Iterator<Item = usize> + '_ {
       }
       index = match rest.strip_prefix("/*") {
         Some(comment) => comment.find("*/").map_or(gap.len(), |end| found + 2 + end + 2),
-        // a line comment, which ends at the line break
+        // any other slash starts a line comment, which ends at the line break. That's
+        // the only other place a slash can be, since the text was parsed before this
         None => rest.find('\n').map_or(gap.len(), |end| found + end),
       };
     }

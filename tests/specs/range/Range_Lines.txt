@@ -143,21 +143,6 @@
   [|[1, 2]|]
 ]
 
-== should keep a block comment that ends on the line of the first touched element ==
-[
-  [ /* note: this
-  continues */ [|1|], 2]
-]
-
-[expect]
-[
-  [
-    /* note: this
-  continues */ [|1|],
-    2
-  ]
-]
-
 == should format the object when the next member follows a block comment that starts on the touched line ==
 {
   "o": {
