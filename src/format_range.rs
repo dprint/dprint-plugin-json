@@ -339,8 +339,8 @@ impl Gaps {
   /// Gets whether there's a line break before the first member and after the last member.
   fn line_breaks(&self, text: &str) -> (bool, bool) {
     (
-      text[self.before.clone()].contains('\n'),
-      text[self.after.clone()].contains('\n'),
+      line_break_indexes(&text[self.before.clone()]).next().is_some(),
+      line_break_indexes(&text[self.after.clone()]).next().is_some(),
     )
   }
 
@@ -349,21 +349,21 @@ impl Gaps {
   /// line with what's around it, or with the separator on the other side of the line break
   /// (ex. comma-first style), goes to what's around it instead.
   fn edges(&self, text: &str, commas: &[usize]) -> Edges {
-    let line_start = text[self.before.clone()]
-      .rfind('\n')
+    let line_start = line_break_indexes(&text[self.before.clone()])
+      .last()
       .is_some_and(|index| !has_comma(commas, self.before.start + index..self.before.end));
-    let line_end = text[self.after.clone()]
-      .find('\n')
+    let line_end = line_break_indexes(&text[self.after.clone()])
+      .next()
       .is_some_and(|index| !has_comma(commas, self.after.start + index..self.after.end));
     Edges { line_start, line_end }
   }
 
   fn replaced_range(&self, text: &str, edges: Edges) -> Range<usize> {
-    let start = match text[self.before.clone()].rfind('\n') {
+    let start = match line_break_indexes(&text[self.before.clone()]).last() {
       Some(index) if edges.line_start => self.before.start + index + 1,
       _ => self.before.start,
     };
-    let end = match text[self.after.clone()].find('\n') {
+    let end = match line_break_indexes(&text[self.after.clone()]).next() {
       Some(index) if edges.line_end => {
         let line = &text[self.after.start..self.after.start + index];
         self.after.start + line.trim_end_matches('\r').len()
@@ -372,6 +372,31 @@ impl Gaps {
     };
     start..end
   }
+}
+
+/// The indexes of the line breaks in the text between members, which only holds whitespace, commas
+/// and comments, leaving out the ones within block comments. A block comment that spans lines can
+/// share its first and last lines with the members around it, so the text from one of its line
+/// breaks isn't the start of a line of members.
+fn line_break_indexes(gap: &str) -> impl Iterator<Item = usize> + '_ {
+  let mut index = 0;
+  std::iter::from_fn(move || {
+    while let Some(offset) = gap[index..].find(['\n', '/']) {
+      let found = index + offset;
+      let rest = &gap[found..];
+      if rest.starts_with('\n') {
+        index = found + 1;
+        return Some(found);
+      }
+      index = match rest.strip_prefix("/*") {
+        Some(comment) => comment.find("*/").map_or(gap.len(), |end| found + 2 + end + 2),
+        // any other slash starts a line comment, which ends at the line break. That's
+        // the only other place a slash can be, since the text was parsed before this
+        None => rest.find('\n').map_or(gap.len(), |end| found + end),
+      };
+    }
+    None
+  })
 }
 
 fn has_comma(commas: &[usize], range: Range<usize>) -> bool {
@@ -429,6 +454,14 @@ mod tests {
       .build();
     let output = format_b(&config, "{\n  \"a\":1,\n  \"b\":{\n\"x\":1}\n}\n");
     assert_eq!(output, "{\n  \"a\":1,\n  \"b\": {\n    \"x\": 1\n  }\n}\n");
+  }
+
+  #[test]
+  fn line_breaks_within_block_comments_are_left_out() {
+    let gap = ", /* a\r\nb */ // c /* d\r\n\t/* e\n*/\n";
+    assert_eq!(line_break_indexes(gap).collect::<Vec<_>>(), vec![23, 32]);
+    assert_eq!(line_break_indexes(", /* a\nb */ ").next(), None);
+    assert_eq!(line_break_indexes("").next(), None);
   }
 
   fn format_b(config: &Configuration, text: &str) -> String {
