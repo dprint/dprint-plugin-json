@@ -116,3 +116,61 @@
   2,
   3
 ]
+
+== should keep a block comment that ends on the line of the touched property ==
+{
+  "a": 1, /* note: this
+  continues */ [|"b":2|]
+}
+
+[expect]
+{
+  "a": 1, /* note: this
+  continues */
+  [|"b": 2|]
+}
+
+== should keep a block comment that ends on the line of the touched element ==
+[
+  false, /* note: this
+  continues */ [|[1,2]|]
+]
+
+[expect]
+[
+  false, /* note: this
+  continues */
+  [|[1, 2]|]
+]
+
+== should keep a block comment that ends on the line of the first touched element ==
+[
+  [ /* note: this
+  continues */ [|1|], 2]
+]
+
+[expect]
+[
+  [
+    /* note: this
+  continues */ [|1|],
+    2
+  ]
+]
+
+== should format the object when the next member follows a block comment that starts on the touched line ==
+{
+  "o": {
+    [|"a":1|], /* note: this
+    continues */ "b": 2
+  }
+}
+
+[expect]
+{
+  [|"o": {
+    "a": 1, /* note: this
+    continues */
+    "b": 2
+  }|]
+}
