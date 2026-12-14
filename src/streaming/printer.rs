@@ -349,10 +349,21 @@ impl<'a> Printer<'a> {
     if self.is_ignored(element) {
       return Layout::Flat;
     }
+    // The element is measured where it's written: after the open bracket and the block comments
+    // before it, which are all on its line by now. Where arrays prefer a single line, it's
+    // measured right after the open bracket instead, since breaking up an element that only
+    // doesn't fit there can have it written differently the next time (an object that broke up,
+    // within the element or around it, is then kept on the lines of the array it's in).
+    let element_col = match self.array_prefer_single_line {
+      true => col + 1,
+      false => col + 1 + self.comments_width(open + 1, element),
+    };
     match self.toks[element].kind {
       Kind::ObjOpen => {
+        // an object is only measured with the close bracket after it, which is all it's written
+        // with by `print_array_inline` when it breaks up
         if self.toks[element].close() == element + 1
-          || self.object_is_flat(element, col + 1, line_indent, trailing + 1, None)
+          || self.object_is_flat(element, element_col, line_indent, trailing + 1, None)
         {
           Layout::Flat
         } else {
@@ -360,8 +371,13 @@ impl<'a> Printer<'a> {
         }
       }
       Kind::ArrOpen => {
+        // an array is followed by the block comments after it on its line too
+        let element_trailing = match self.array_prefer_single_line {
+          true => trailing + 1,
+          false => trailing + 1 + self.comments_width(self.skip_value_index(element), self.toks[open].close()),
+        };
         if self.toks[element].close() == element + 1
-          || self.array_layout(element, col + 1, line_indent, trailing + 1, None) == Layout::Flat
+          || self.array_layout(element, element_col, line_indent, element_trailing, None) == Layout::Flat
         {
           Layout::Flat
         } else {
@@ -370,6 +386,16 @@ impl<'a> Printer<'a> {
       }
       _ => Layout::Flat,
     }
+  }
+
+  /// The width of the comments from `start` up to `end` when they're on a single line, along with
+  /// the space that separates each from what's beside it.
+  fn comments_width(&self, start: usize, end: usize) -> usize {
+    self.toks[start..end]
+      .iter()
+      .filter(|t| is_comment(t.kind))
+      .map(|t| 1 + self.comment_width(t))
+      .sum()
   }
 
   /// Whether the non-empty object at `open` goes on a single line when it starts at `col`. `fits`

@@ -1,0 +1,36 @@
+~~ lineWidth: 40 ~~
+== should measure a lone object element after the comment before it ==
+[ /* a */ { /* "node": 1, "jest": 2, "other": 3 */ }
+]
+
+[expect]
+[/* a */ {
+  /* "node": 1, "jest": 2, "other": 3 */
+}]
+
+== should measure a lone array element after the comment before it ==
+[ /* a */ [ /* "node", "jest", "other", "more" */ ] ]
+
+[expect]
+[
+  /* a */ [
+    /* "node", "jest", "other", "more" */
+  ]
+]
+
+== should measure a lone array element with the comment after it ==
+[[1, 2, 3, 4, 5, 6, 7, 8] /* a long comment */]
+
+[expect]
+[
+  [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ] /* a long comment */
+]

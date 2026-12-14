@@ -1,0 +1,6 @@
+~~ lineWidth: 30, array.preferSingleLine: true ~~
+== should measure a lone element right after the open bracket when arrays prefer a single line ==
+[/* a */ [{"a": 1, "b": 2} /* a long comment here */]]
+
+[expect]
+[/* a */ [{ "a": 1, "b": 2 } /* a long comment here */]]
