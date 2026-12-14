@@ -349,14 +349,21 @@ impl<'a> Printer<'a> {
     if self.is_ignored(element) {
       return Layout::Flat;
     }
-    // the element starts after the open bracket and the block comments before it, and is followed
-    // by the ones after it and the close bracket, which are all on its line by now
-    let element_col = col + 1 + self.comments_width(open + 1, element);
-    let element_trailing = trailing + 1 + self.comments_width(self.skip_value_index(element), self.toks[open].close());
+    // The element is measured where it's written: after the open bracket and the block comments
+    // before it, which are all on its line by now. Where arrays prefer a single line, it's
+    // measured right after the open bracket instead, since breaking up an element that only
+    // doesn't fit there can have it written differently the next time (an object that broke up,
+    // within the element or around it, is then kept on the lines of the array it's in).
+    let element_col = match self.array_prefer_single_line {
+      true => col + 1,
+      false => col + 1 + self.comments_width(open + 1, element),
+    };
     match self.toks[element].kind {
       Kind::ObjOpen => {
+        // an object is only measured with the close bracket after it, which is all it's written
+        // with by `print_array_inline` when it breaks up
         if self.toks[element].close() == element + 1
-          || self.object_is_flat(element, element_col, line_indent, element_trailing, None)
+          || self.object_is_flat(element, element_col, line_indent, trailing + 1, None)
         {
           Layout::Flat
         } else {
@@ -364,6 +371,11 @@ impl<'a> Printer<'a> {
         }
       }
       Kind::ArrOpen => {
+        // an array is followed by the block comments after it on its line too
+        let element_trailing = match self.array_prefer_single_line {
+          true => trailing + 1,
+          false => trailing + 1 + self.comments_width(self.skip_value_index(element), self.toks[open].close()),
+        };
         if self.toks[element].close() == element + 1
           || self.array_layout(element, element_col, line_indent, element_trailing, None) == Layout::Flat
         {

@@ -1,0 +1,6 @@
+~~ lineWidth: 42, indentWidth: 4, useTabs: true, spaceSurroundingProperties: false ~~
+== should measure a lone object element without the comments after it ==
+[[{"k0": {}} /* "node": 1, "jest": 2, "other": 3 */] /* x */]
+
+[expect]
+[[{"k0": {}} /* "node": 1, "jest": 2, "other": 3 */] /* x */]
