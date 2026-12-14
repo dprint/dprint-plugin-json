@@ -349,10 +349,14 @@ impl<'a> Printer<'a> {
     if self.is_ignored(element) {
       return Layout::Flat;
     }
+    // the element starts after the open bracket and the block comments before it, and is followed
+    // by the ones after it and the close bracket, which are all on its line by now
+    let element_col = col + 1 + self.comments_width(open + 1, element);
+    let element_trailing = trailing + 1 + self.comments_width(self.skip_value_index(element), self.toks[open].close());
     match self.toks[element].kind {
       Kind::ObjOpen => {
         if self.toks[element].close() == element + 1
-          || self.object_is_flat(element, col + 1, line_indent, trailing + 1, None)
+          || self.object_is_flat(element, element_col, line_indent, element_trailing, None)
         {
           Layout::Flat
         } else {
@@ -361,7 +365,7 @@ impl<'a> Printer<'a> {
       }
       Kind::ArrOpen => {
         if self.toks[element].close() == element + 1
-          || self.array_layout(element, col + 1, line_indent, trailing + 1, None) == Layout::Flat
+          || self.array_layout(element, element_col, line_indent, element_trailing, None) == Layout::Flat
         {
           Layout::Flat
         } else {
@@ -370,6 +374,16 @@ impl<'a> Printer<'a> {
       }
       _ => Layout::Flat,
     }
+  }
+
+  /// The width of the comments from `start` up to `end` when they're on a single line, along with
+  /// the space that separates each from what's beside it.
+  fn comments_width(&self, start: usize, end: usize) -> usize {
+    self.toks[start..end]
+      .iter()
+      .filter(|t| is_comment(t.kind))
+      .map(|t| 1 + self.comment_width(t))
+      .sum()
   }
 
   /// Whether the non-empty object at `open` goes on a single line when it starts at `col`. `fits`
