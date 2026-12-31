@@ -268,7 +268,7 @@ fn members<'a>(value: &'a Value<'a>) -> Option<Vec<Member<'a>>> {
             *occurrence += 1;
             Member {
               step,
-              range: prop.range.start..prop.range.end,
+              range: prop.start()..prop.end(),
               value: &prop.value,
             }
           })
